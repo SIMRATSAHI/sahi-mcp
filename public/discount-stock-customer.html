@@ -205,7 +205,7 @@ function render(){
     `<td class="num discpct"><span class="off">${pct}% OFF</span></td>`+
     `<td class="num disc">${eur(discPrice(x,r))}</td></tr>`
   ).join('');
-  document.getElementById('meta').textContent = `Showing ${viewRows.length} SKU lines · ${viewRows.reduce((a,b)=>a+b.qty,0)} pcs · ${pct}% off RRP · ${coll==='ALL'?'All collections':'Collection '+coll} · 212 photos loaded · click any row for details`;
+  document.getElementById('meta').textContent = `Showing ${viewRows.length} SKU lines · ${viewRows.reduce((a,b)=>a+b.qty,0)} pcs · ${pct}% off RRP · ${coll==='ALL'?'All collections':'Collection '+coll} · ${DATA.length} photos loaded · click any row for details`;
 }
 function openModal(i){
   if(i<0||i>=viewRows.length) return;
