@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>SAHI Portal - Vendor PO (Buying)</title>
+    <title>SAHI Portal - Create PO</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
     <style>
@@ -36,7 +36,7 @@
         .company-header .logo .l2 { font-size: 9px; }
         .section-box { background: #f8f9fa; border: 1px solid #e0e0e0; border-radius: 6px; padding: 15px; margin-bottom: 20px; }
         .section-box h3 { margin-top: 0; color: #333; font-size: 15px; }
-        .price-warning { color: #C2185B; font-size: 12px; font-weight: bold; }
+        .price-warning { color: #e65100; font-size: 12px; font-weight: bold; }
         .price-ok { color: #2e7d32; font-size: 12px; }
         .vendor-currency-badge { display: inline-block; padding: 3px 10px; border-radius: 10px; font-size: 12px; font-weight: bold; background: #E3F2FD; color: #1565C0; }
         .tab-btn { padding: 8px 16px; border: none; background: #D3D3D3; cursor: pointer; font-weight: bold; border-radius: 4px 4px 0 0; }
@@ -47,40 +47,32 @@
     <div class="container">
         <div class="company-header">
             <div class="info">
-                <div class="l1">SAHI SHANGHAI COMPANY LTD.</div>
-                <div class="l2">飒鹤（上海）贸易有限公司</div>
+                <div class="l1">SAHI LONDON</div>
                 <div class="l3">统一社会信用代码：91310000MAC67Y4R3QE</div>
             </div>
             <div class="logo"><img src="/sahi_logo.png" alt="SAHI LONDON" style="height:40px; display:block;"></div>
         </div>
         <div class="nav">
-            <a href="/dashboard.html">Dashboard</a>
-            <a href="/">Buyer Invoice (Sell)</a>
-            <a href="/buyer-po.html">Buyer PO</a>
-        <a href="/sourcing.html">Sourcing Orders</a>
-            <a href="/create-po.html" class="active">Vendor PO (Buying)</a>
+            <a href="/">Sell (Invoice)</a>
+            <a href="/create-po.html" class="active">Create PO</a>
             <a href="/invoices.html">Invoice to PO</a>
             <a href="/receive-po.html">Receive Stock</a>
             <a href="/items.html">Item Master</a>
-            <a href="/bulk-import-items.html">Bulk Import</a>
-            <a href="/opening-inventory.html">Opening Inventory</a>
             <a href="/transfer.html">Transfer</a>
             <a href="/accounts.html">Accounts</a>
             <a href="/admin-users.html">Manage Users</a>
-            <a href="/contacts.html">Buyers &amp; Vendors</a>
             <a href="/b2b-orders.html">B2B Orders</a>
-            <a href="/myntra.html">MYNTRA</a>
         </div>
 
         <!-- Tab buttons -->
         <div style="display:flex; gap:5px; margin-bottom:0;">
-            <button class="tab-btn active" id="tabCreatePO" onclick="switchTab('createPO')">Create Vendor PO</button>
+            <button class="tab-btn active" id="tabCreatePO" onclick="switchTab('createPO')">Create PO</button>
             <button class="tab-btn" id="tabVendorPrices" onclick="switchTab('vendorPrices')">Vendor Price List</button>
         </div>
 
         <!-- ===== CREATE PO TAB ===== -->
         <div id="createPOSection" class="section-box" style="border-radius: 0 6px 6px 6px;">
-            <h3>Create Vendor PO — Buying from Factory</h3>
+            <h3>Create Purchase Order</h3>
             <p style="color:#666; font-size:13px;">Select a vendor, enter the invoice reference, pick items with images, and submit.</p>
 
             <div class="input-row">
@@ -147,7 +139,7 @@
                         <button onclick="downloadPDF()" style="background:#FFB7C5;">Download PO PDF</button>
                         <button id="submitBtn" onclick="submitForApproval()" style="background:#4CAF50; color:white;">Submit for Approval</button>
                     </div>
-                    <div id="poStatusBadge" style="display:inline-block; margin-top:10px; padding:4px 12px; background:#fff3cd; color:#AD1457; border-radius:12px; font-size:12px; font-weight:bold;">DRAFT</div>
+                    <div id="poStatusBadge" style="display:inline-block; margin-top:10px; padding:4px 12px; background:#fff3cd; color:#856404; border-radius:12px; font-size:12px; font-weight:bold;">DRAFT</div>
                 </div>
             </div>
         </div>
@@ -189,7 +181,7 @@
 
         <hr style="margin:30px 0; border:none; border-top:1px solid #ddd;">
 
-        <h3 style="color:#333;">Vendor POs — what we buy from factories</h3>
+        <h3 style="color:#333;">Purchase Orders</h3>
         <div style="display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
             <button class="po-filter-btn" onclick="loadPOList()" style="padding:6px 14px; background:#87CEEB; border:none; border-radius:4px; cursor:pointer; font-weight:bold;">All</button>
             <button class="po-filter-btn" onclick="loadPOList('DRAFT')" style="padding:6px 14px; background:#D3D3D3; border:none; border-radius:4px; cursor:pointer;">Draft</button>
@@ -443,7 +435,7 @@
                 priceInput.style.borderColor = '#4CAF50';
             } else {
                 priceInput.value = '0.00';
-                priceInput.style.borderColor = '#E91E63';
+                priceInput.style.borderColor = '#ff9800';
             }
         }
 
@@ -512,8 +504,7 @@
                     <b>PO Number:</b> ${data.po_id}<br>
                     <b>Vendor:</b> ${data.vendor_code}<br>
                     <b>Invoice Ref:</b> ${data.invoice_reference || 'N/A'}<br>
-                    <b>Total:</b> ${data.po_currency === 'RMB' ? 'RMB ' : '$'}${data.po_currency === 'RMB' ? data.total_rmb : data.total_usd}<br>
-                    <b>Delivery date:</b> ${data.delivery_date || 'TBD'}
+                    <b>Total:</b> ${data.po_currency === 'RMB' ? 'RMB ' : '$'}${data.po_currency === 'RMB' ? data.total_rmb : data.total_usd}
                 `;
                 document.getElementById('result').style.display = 'block';
                 if (btn) { btn.disabled = false; btn.innerText = 'Create PO & Generate PDF'; }
@@ -563,7 +554,7 @@
                 data.forEach(p => {
                     const statusBadge = p.status === 'ACTIVE'
                         ? '<span style="color:#2e7d32; font-weight:bold;">ACTIVE</span>'
-                        : `<span style="color:#C2185B; font-weight:bold;">${p.status || 'PENDING'}</span>`;
+                        : `<span style="color:#e65100; font-weight:bold;">${p.status || 'PENDING'}</span>`;
                     tbody.innerHTML += `
                         <tr>
                             <td>${p.sku}</td>
@@ -676,13 +667,10 @@
             const logoDataUrl = await loadImageDataUrl('/sahi_logo.png');
             const items = data.items || [];
 
-            const imageUrls = await Promise.all(items.map(async i => {
-                if (i.vendor_item_number) {
-                    const v = await loadImageDataUrl(`./images/${i.vendor_item_number}.jpg`);
-                    if (v) return `./images/${i.vendor_item_number}.jpg`;
-                }
-                return `./images/${i.sku || ''}.jpg`;
-            }));
+            const imageUrls = items.map(i => {
+                const base = i.vendor_item_number || i.sku;
+                return `./images/${base}.jpg`;
+            });
             const images = await Promise.all(imageUrls.map(u => loadImageDataUrl(u)));
 
             doc.setFillColor('#87CEEB');
@@ -716,14 +704,11 @@
             if (data.invoice_reference) {
                 doc.text(`Invoice Ref: ${data.invoice_reference}`, 120, infoY + 7);
             }
-            if (data.delivery_date) {
-                doc.text(`Delivery Date: ${data.delivery_date}`, 120, infoY + 14);
-            }
             const curSym = data.po_currency === 'RMB' ? 'RMB ' : '$';
             doc.text(`30% Deposit: ${curSym}${data.deposit_rmb || data.deposit_usd}  |  70% Balance: ${curSym}${data.balance_rmb || data.balance_usd}`, 14, infoY + 21);
 
             const tableStartY = infoY + 28;
-            const colWidths = [18, 20, 22, 24, 12, 12, 16, 14, 12, 12, 16, 22];
+            const colWidths = [20, 22, 22, 32, 12, 14, 18, 14, 12, 12, 16, 18];
 
             function drawTableHeader(y) {
                 doc.setFillColor('#87CEEB');
@@ -815,18 +800,16 @@
             doc.text("WeChat / WhatsApp:", 14, y + 9);
             doc.text("+86 13817827547", 50, y + 9);
             doc.setDrawColor(180, 180, 180).setLineWidth(0.5);
-            doc.setLineDash([1, 1], 0);
+            doc.setDash(1, 1);
             doc.roundedRect(130, y, 60, 25, 2, 2, 'S');
-            doc.setLineDash([], 0);
+            doc.setDash(0, 0);
             doc.setFontSize(7).setFont("helvetica", "italic").setTextColor(120, 120, 120);
             doc.text("[space reserved for company seal]", 160, y + 13, { align: "center" });
             doc.save(`SAHI_${data.po_id}.pdf`);
         }
 
         async function downloadPDF() {
-            if (!lastPO) return;
-            try { await generatePDF(lastPO); }
-            catch (e) { alert('Could not build the PO PDF: ' + e.message); }
+            if (lastPO) await generatePDF(lastPO);
         }
 
         // --- PO State Machine ---
@@ -849,12 +832,12 @@
         }
 
         const STATUS_COLORS = {
-            DRAFT:     { bg: '#fff3cd', color: '#AD1457' },
+            DRAFT:     { bg: '#fff3cd', color: '#856404' },
             SUBMITTED: { bg: '#FFB7C5', color: '#880E4F' },
             APPROVED:  { bg: '#C8E6C9', color: '#1B5E20' },
             REJECTED:  { bg: '#FFCDD2', color: '#B71C1C' },
             ISSUED:    { bg: '#B3E5FC', color: '#01579B' },
-            PARTIAL:   { bg: '#FCE4EC', color: '#C2185B' },
+            PARTIAL:   { bg: '#FFE0B2', color: '#E65100' },
             RECEIVED:  { bg: '#E8F5E9', color: '#2E7D32' },
             CLOSED:    { bg: '#E0E0E0', color: '#424242' }
         };
@@ -885,7 +868,7 @@
                         actions += `<button onclick="rejectPO('${po.po_id}')" style="padding:4px 8px; background:#f44336; color:white; border:none; border-radius:3px; cursor:pointer; font-size:11px;">Reject</button> `;
                     }
                     if (po.status === 'APPROVED') {
-                        actions += `<button onclick="issuePO('${po.po_id}')" style="padding:4px 8px; background:#E91E63; color:white; border:none; border-radius:3px; cursor:pointer; font-size:11px;">Issue to Supplier</button> `;
+                        actions += `<button onclick="issuePO('${po.po_id}')" style="padding:4px 8px; background:#FF9800; color:white; border:none; border-radius:3px; cursor:pointer; font-size:11px;">Issue to Supplier</button> `;
                     }
                     actions += `<button onclick="viewPOPDF('${po.po_id}')" style="padding:4px 8px; background:#D3D3D3; border:none; border-radius:3px; cursor:pointer; font-size:11px;">View</button>`;
                     tbody.innerHTML += `
@@ -914,11 +897,9 @@
             else alert('Error: ' + data.error);
         }
 
-        // Human-only actions: the server requires the X-Human-Confirm key, so these
-        // three calls can only ever originate from a real logged-in human clicking.
         async function approvePO(poId) {
             if (!confirm('Approve this PO?')) return;
-            const res = await fetch(`/api/purchase-orders/${poId}/approve`, { method: 'POST', headers: { 'X-Human-Confirm': poId } });
+            const res = await fetch(`/api/purchase-orders/${poId}/approve`, { method: 'POST' });
             const data = await res.json();
             if (data.success) { alert('PO approved!'); loadPOList(); }
             else alert('Error: ' + data.error);
@@ -929,7 +910,7 @@
             if (reason === null) return;
             const res = await fetch(`/api/purchase-orders/${poId}/reject`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Human-Confirm': poId },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ reason })
             });
             const data = await res.json();
@@ -939,21 +920,17 @@
 
         async function issuePO(poId) {
             if (!confirm('Issue this PO to the supplier?')) return;
-            const res = await fetch(`/api/purchase-orders/${poId}/issue`, { method: 'POST', headers: { 'X-Human-Confirm': poId } });
+            const res = await fetch(`/api/purchase-orders/${poId}/issue`, { method: 'POST' });
             const data = await res.json();
             if (data.success) { alert('PO issued to supplier!'); loadPOList(); }
             else alert('Error: ' + data.error);
         }
 
         async function viewPOPDF(poId) {
-            try {
-                const res = await fetch(`/api/purchase-orders/${poId}/full`);
-                const data = await res.json();
-                if (data.success) { lastPO = data; await generatePDF(data); }
-                else alert('Error: ' + (data.error || res.status));
-            } catch (e) {
-                alert('Could not build the PO PDF: ' + e.message);
-            }
+            const res = await fetch(`/api/purchase-orders/${poId}/full`);
+            const data = await res.json();
+            if (data.success) { lastPO = data; await generatePDF(data); }
+            else alert('Error: ' + data.error);
         }
 
         // --- Init ---

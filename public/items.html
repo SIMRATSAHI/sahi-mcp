@@ -17,8 +17,8 @@
         .status-badge { padding: 3px 8px; border-radius: 12px; font-size: 12px; font-weight: bold; }
         .status-active { background: #d4edda; color: #155724; }
         .status-discontinued { background: #f8d7da; color: #721c24; }
-        .status-pending-image { background: #fff3cd; color: #AD1457; border: 1px solid #E91E63; }
-        .pending-banner { background: #fff3cd; border: 1px solid #E91E63; border-radius: 6px; padding: 10px 15px; margin-bottom: 15px; font-size: 14px; color: #AD1457; }
+        .status-pending-image { background: #fff3cd; color: #856404; border: 1px solid #ffc107; }
+        .pending-banner { background: #fff3cd; border: 1px solid #ffc107; border-radius: 6px; padding: 10px 15px; margin-bottom: 15px; font-size: 14px; color: #856404; }
         .pending-banner strong { font-size: 16px; }
         .upload-box { background: #f9f9f9; padding: 20px; border: 2px dashed #87CEEB; border-radius: 8px; margin-bottom: 25px; text-align: center; }
         .preview-box { display: none; background: #e6fffa; border: 1px solid #87CEEB; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
@@ -46,28 +46,21 @@
     <div class="container">
         <div class="company-header">
             <div class="info">
-                <div class="l1">SAHI SHANGHAI COMPANY LTD.</div>
-                <div class="l2">飒鹤（上海）贸易有限公司</div>
+                <div class="l1">SAHI LONDON</div>
                 <div class="l3">统一社会信用代码：91310000MAC67Y4R3QE</div>
             </div>
             <div class="logo"><img src="/sahi_logo.png" alt="SAHI LONDON" style="height:40px; display:block;"></div>
         </div>
         <div class="nav">
-            <a href="/dashboard.html">Dashboard</a>
             <a href="/">Sell (Invoice)</a>
-            <a href="/buyer-po.html">Buyer PO</a>
-        <a href="/sourcing.html">Sourcing Orders</a>
             <a href="/create-po.html">Create PO</a>
             <a href="/invoices.html">Invoice to PO</a>
             <a href="/receive-po.html">Receive Stock</a>
             <a href="/items.html" class="active">Item Master</a>
-            <a href="/bulk-import-items.html">Bulk Import</a>
-            <a href="/opening-inventory.html">Opening Inventory</a>
             <a href="/transfer.html">Transfer</a>
             <a href="/accounts.html">Accounts</a>
             <a href="/admin-users.html">Manage Users</a>
             <a href="/b2b-orders.html">B2B Orders</a>
-            <a href="/myntra.html">MYNTRA</a>
         </div>
 
         <h2 style="color:#333;">Item Master</h2>
@@ -132,7 +125,7 @@
                 <h3 style="margin:0; color:#333;">Edit Item</h3>
                 <button onclick="closeEditModal()" style="background:#FFB7C5; padding:4px 12px; border:none; border-radius:4px; cursor:pointer; font-weight:bold;">Close</button>
             </div>
-            <div id="lockWarning" style="display:none; background:#fff3cd; border:1px solid #E91E63; padding:10px; border-radius:4px; margin-bottom:15px; font-size:13px; color:#AD1457;"></div>
+            <div id="lockWarning" style="display:none; background:#fff3cd; border:1px solid #ffc107; padding:10px; border-radius:4px; margin-bottom:15px; font-size:13px; color:#856404;"></div>
             <input type="hidden" id="editSku">
             <input type="hidden" id="editVersion">
             <div class="form-group"><label>Friendly Name</label><input type="text" id="editFriendlyName"></div>
@@ -218,7 +211,7 @@
 
                     const imgBase = (item.vendor_item_number || item.sku || '').replace(/[^a-zA-Z0-9._-]/g, '_');
                     const imgCell = imgBase
-                        ? `<img src="/images/${imgBase}.jpg" onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=&quot;font-size:10px;color:#bbb;&quot;>No photo</span>'" ${item.status === 'PENDING_IMAGE' ? `onload="fetch('/api/items/${encodeURIComponent(item.sku)}/mark-has-image',{method:'POST',credentials:'same-origin'}).then(()=>{}).catch(()=>{}); var me=this; setTimeout(()=>{ var r=me.closest('tr'); if(r){ r.style.background=''; } var b=document.getElementById('pendingBanner'); if(b && b.style.display!=='none'){ var c=b.querySelector('strong'); if(c){ var n=parseInt(c.textContent)||0; if(n>0){ c.textContent=(n-1)+' item(s)'; } } } },500);"` : ''} style="width:50px;height:50px;object-fit:cover;border-radius:3px;border:1px solid #ddd;">`
+                        ? `<img src="/images/${imgBase}.jpg" onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=&quot;font-size:10px;color:#bbb;&quot;>No photo</span>'" style="width:50px;height:50px;object-fit:cover;border-radius:3px;border:1px solid #ddd;">`
                         : '<span style="font-size:10px;color:#bbb;">No photo</span>';
                     const rowStyle = item.status === 'PENDING_IMAGE' ? 'background:#fffbe6;' : '';
                     const row = `
@@ -239,7 +232,7 @@
                     tbody.innerHTML += row;
                 });
             }).catch(err => {
-                document.getElementById('itemTableBody').innerHTML = '<tr><td colspan="11" style="text-align:center; color:#E91E63;">Cannot connect to database.</td></tr>';
+                document.getElementById('itemTableBody').innerHTML = '<tr><td colspan="11" style="text-align:center; color:orange;">Cannot connect to database.</td></tr>';
             });
         }
 
