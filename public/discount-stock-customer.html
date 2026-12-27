@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAHI Portal — Discount Stock (Jewellery)</title>
+<style>
+  * { box-sizing:border-box; }
+  body { font-family:'Segoe UI',Arial,sans-serif; background:#f4f6f8; color:#1F2937; margin:0; padding:18px; }
+  .wrap { max-width:1180px; margin:auto; background:#fff; border-radius:10px; box-shadow:0 2px 10px rgba(0,0,0,.07); overflow:hidden; }
+  .top { background:#87CEEB; padding:14px 22px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+  .top h1 { margin:0; font-size:20px; letter-spacing:2px; color:#10333F; }
+  .top .sub { font-size:11px; color:#10333F; opacity:.9; margin-top:3px; }
+  .top .logo { background:#fff; border:1px solid #ddd; border-radius:4px; padding:4px 12px; }
+  .top .logo img { height:38px; display:block; }
+  .nav { display:flex; gap:18px; padding:10px 22px; border-bottom:2px solid #FFB7C5; flex-wrap:wrap; align-items:center; }
+  .nav a { text-decoration:none; color:#0B6B8A; font-size:12px; font-weight:700; }
+  .nav a.active { color:#9C2B45; background:#FFF0F4; border:1px solid #FFB7C5; border-radius:4px; padding:3px 9px; }
+  .nav .badge { margin-left:auto; color:#6B7280; font-size:11px; }
+  .cnav { display:none; gap:12px; padding:9px 22px; border-bottom:2px solid #FFB7C5; align-items:center; justify-content:space-between; font-size:11px; color:#6B7280; }
+  .cnav b { color:#10333F; }
+  .body { padding:18px 22px 26px; }
+  .kpis { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
+  .kpi { flex:1; min-width:110px; border:1px solid #D3D3D3; border-radius:7px; padding:9px 12px; background:#FAFBFC; }
+  .kpi b { display:block; font-size:9px; letter-spacing:.8px; color:#6B7280; text-transform:uppercase; }
+  .kpi span { font-size:19px; font-weight:700; color:#10333F; }
+  .kpi.hl { border-color:#87CEEB; background:#EAF6FB; }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  .toolbar input { flex:1; min-width:200px; padding:8px 10px; border:1px solid #CBD5E1; border-radius:5px; font-size:12px; }
+  .toolbar select { padding:8px 10px; border:1px solid #CBD5E1; border-radius:5px; font-size:12px; background:#fff; color:#1F2937; font-weight:700; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .chip { border:1px solid #CBD5E1; background:#fff; color:#374151; border-radius:20px; padding:5px 12px; font-size:11px; font-weight:700; cursor:pointer; }
+  .chip.on { background:#1F2937; color:#FFB7C5; border-color:#1F2937; }
+  .btn { padding:8px 13px; border:none; border-radius:5px; background:#FFB7C5; color:#4A1B26; font-size:11px; font-weight:700; cursor:pointer; }
+  .btn:hover { background:#F8A2B4; }
+  .btn.ghost { background:#fff; border:1px solid #CBD5E1; color:#4B5563; padding:8px 10px; }
+  .btn.ghost:hover { background:#F3F4F6; }
+  .meta { font-size:11px; color:#6B7280; margin-bottom:8px; }
+  table { width:100%; border-collapse:collapse; }
+  th { background:#1F2937; color:#fff; font-size:10px; letter-spacing:.7px; text-align:left; padding:8px 10px; position:sticky; top:0; }
+  td { border-bottom:1px solid #E3E7EC; padding:5px 10px; font-size:12px; vertical-align:middle; }
+  tbody tr { cursor:pointer; }
+  tbody tr:hover td { background:#F4FAFD; }
+  td.imgc { width:66px; }
+  img.ph { width:48px; height:48px; object-fit:contain; border:1px solid #E3E7EC; border-radius:4px; background:#fff; display:block; }
+  .noph { width:48px; height:48px; border:1px dashed #CBD5E1; border-radius:4px; background:#F8FAFC; color:#94A3B8; font-size:8px; display:flex; align-items:center; justify-content:center; text-align:center; }
+  td.sku { font-weight:700; color:#10333F; white-space:nowrap; }
+  td.bc { font-family:Consolas,monospace; font-size:11.5px; letter-spacing:.4px; color:#374151; white-space:nowrap; }
+  .cat { display:inline-block; background:#EAF6FB; border:1px solid #87CEEB; color:#10333F; border-radius:12px; padding:2px 9px; font-size:10px; font-weight:700; letter-spacing:.4px; }
+  td.qty { font-weight:700; text-align:right; white-space:nowrap; }
+  td.num { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  td.rrp { color:#8A97A4; text-decoration:line-through; font-size:11.5px; }
+  td.disc { font-weight:800; color:#9C2B45; font-size:13px; }
+  td.discpct { text-align:right; white-space:nowrap; }
+  .off { display:inline-block; background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; border-radius:10px; padding:2px 7px; font-size:10px; font-weight:800; }
+  .foot { border-top:2px solid #87CEEB; padding-top:10px; margin-top:14px; font-size:10px; color:#6B7280; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+  /* Detail modal */
+  .modal { position:fixed; inset:0; background:rgba(16,51,63,.62); display:none; align-items:center; justify-content:center; z-index:999; padding:18px; }
+  .modal.open { display:flex; }
+  .card { background:#fff; border-radius:10px; width:min(820px,100%); max-height:92vh; overflow:auto; box-shadow:0 14px 40px rgba(0,0,0,.25); position:relative; }
+  .card .mhead { background:#87CEEB; padding:12px 18px; display:flex; align-items:center; justify-content:space-between; }
+  .card .mhead h2 { margin:0; font-size:15px; letter-spacing:1.2px; color:#10333F; }
+  .card .mhead .sub { font-size:10px; color:#10333F; opacity:.9; }
+  .xbtn { border:none; background:#fff; color:#10333F; border-radius:50%; width:30px; height:30px; font-size:19px; font-weight:700; cursor:pointer; line-height:1; }
+  .mbody { display:flex; gap:20px; padding:20px; flex-wrap:wrap; }
+  .mpic { flex:0 0 340px; max-width:100%; }
+  .mpic .frame { width:340px; max-width:100%; aspect-ratio:1/1; border:1px solid #D3D3D3; border-radius:8px; background:#FAFBFC; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  .mpic .frame img { width:100%; height:100%; object-fit:contain; }
+  .mpic .cap { text-align:center; font-size:10px; color:#6B7280; margin-top:7px; }
+  .minfo { flex:1; min-width:230px; }
+  .minfo .bigsku { font-size:22px; font-weight:800; color:#10333F; letter-spacing:.5px; margin-bottom:12px; }
+  .kv { display:flex; justify-content:space-between; border-bottom:1px solid #E3E7EC; padding:9px 2px; font-size:13px; }
+  .kv span { color:#6B7280; font-size:11px; font-weight:700; letter-spacing:.5px; text-transform:uppercase; }
+  .kv b { color:#1F2937; }
+  .kv.big { border-bottom:none; padding-top:14px; }
+  .kv.big b { font-size:26px; color:#9C2B45; }
+  .mfoot { display:flex; justify-content:space-between; align-items:center; padding:12px 20px; border-top:1px solid #E3E7EC; gap:10px; }
+  .mfoot .pos { font-size:11px; color:#6B7280; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div><h1>SAHI LONDON</h1><div class="sub">DISCOUNT STOCK &nbsp;·&nbsp; JEWELLERY &nbsp;·&nbsp; WAREHOUSE CLEARANCE LIST</div></div>
+    <div class="logo"><img src="/sahi_logo.png" alt="SAHI LONDON"></div>
+  </div>
+  <div class="cnav" id="cnav" style="display:flex">
+    <span>Private customer catalogue &nbsp;·&nbsp; Logged in as <b id="who"></b></span>
+    <button class="btn ghost" onclick="logout()">Logout</button>
+  </div>
+  <div class="body">
+    <div class="kpis">
+      <div class="kpi hl"><b>SKU Lines</b><span>212</span></div>
+      <div class="kpi hl"><b>Total Units</b><span>7,229</span></div>
+      <div class="kpi"><b>Earrings</b><span>97</span></div>
+      <div class="kpi"><b>Necklaces</b><span>53</span></div>
+      <div class="kpi"><b>Rings</b><span>28</span></div>
+      <div class="kpi"><b>Bracelets / Brooches</b><span>34</span></div>
+    </div>
+    <div class="toolbar">
+      <input id="q" placeholder="Search SKU code or barcode..." oninput="render()">
+      <label style="font-size:11px;font-weight:700;color:#374151;">Discount:</label>
+      <select id="disc" onchange="render()">
+        <option value="0.5" selected>50% OFF</option>
+        <option value="0.4">40% OFF</option>
+        <option value="0.3">30% OFF</option>
+        <option value="0.6">60% OFF</option>
+        <option value="0.7">70% OFF</option>
+        <option value="0.8">80% OFF</option>
+        <option value="0.9">90% OFF</option>
+      </select>
+      <button class="btn" onclick="downloadPDF()">Download PDF (with Images)</button>
+      <button class="btn ghost" onclick="exportCSV()">CSV</button>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div class="meta" id="meta"></div>
+    <table>
+      <thead><tr><th style="width:66px">IMG</th><th style="width:180px">SKU CODE</th><th style="width:170px">BARCODE NUMBER</th><th style="width:125px">CATEGORY</th><th style="text-align:right;width:75px">QTY</th><th style="text-align:right;width:110px">MRP / RRP (€)</th><th style="text-align:right;width:95px">DISCOUNT</th><th style="text-align:right;width:130px">DISCOUNTED PRICE (€)</th></tr></thead>
+      <tbody id="tb"></tbody>
+    </table>
+    <div class="foot"><span>SAHI LONDON · Private customer catalogue · All prices in EUR · click any row for details</span><span>SAHI LONDON · Discount Stock · 2026-12-27</span></div>
+  </div>
+</div>
+
+<div class="modal" id="modal" onclick="if(event.target===this)closeModal()">
+  <div class="card">
+    <div class="mhead">
+      <div><h2>PRODUCT DETAILS</h2><div class="sub">SAHI LONDON · DISCOUNT STOCK · JEWELLERY</div></div>
+      <button class="xbtn" onclick="closeModal()" aria-label="Close">&times;</button>
+    </div>
+    <div class="mbody">
+      <div class="mpic">
+        <div class="frame" id="mframe"></div>
+        <div class="cap" id="mcap"></div>
+      </div>
+      <div class="minfo">
+        <div class="bigsku" id="msku"></div>
+        <div class="kv"><span>Barcode Number</span><b id="mbc"></b></div>
+        <div class="kv"><span>Category</span><b id="mcat"></b></div>
+        <div class="kv"><span>Available Qty</span><b id="mqty"></b></div>
+        <div class="kv"><span>MRP / RRP</span><b id="mrrp" style="text-decoration:line-through;color:#8A97A4"></b></div>
+        <div class="kv"><span>Discount</span><b id="mpct" style="color:#9C2B45"></b></div>
+        <div class="kv big"><span id="mlbl">Discounted Price</span><b id="mdisc"></b></div>
+      </div>
+    </div>
+    <div class="mfoot">
+      <button class="btn ghost" onclick="stepModal(-1)">&larr; Previous</button>
+      <span class="pos" id="mpos"></span>
+      <button class="btn ghost" onclick="stepModal(1)">Next &rarr;</button>
+    </div>
+  </div>
+</div>
+
+<script src="/jspdf.umd.min.js"></script>
+<script src="/discount-thumbs.js"></script>
+<script>
+let DATA = [];
+let cat = 'ALL';
+let viewRows = [];
+let viewIdx = -1;
+const cats = ['ALL','EARRINGS','NECKLACE','RING','BRACELET','BROOCH'];
+function chipHtml(){ return cats.map(c => `<button class="chip ${c===cat?'on':''}" onclick="setCat('${c}')">${c} (${c==='ALL'?DATA.length:DATA.filter(x=>x.cat===c).length})</button>`).join(''); }
+function setCat(c){ cat=c; document.getElementById('chips').innerHTML=chipHtml(); render(); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function eur(n){ return n==null?'—':'€'+Number(n).toFixed(2); }
+function rate(){ return parseFloat(document.getElementById('disc').value); }
+function discPrice(x,r){ return x.rrp==null?null:(r===0.5&&x.ws!=null?x.ws:Math.round(x.rrp*(1-r)*100)/100); }
+function filtered(){
+  const q = document.getElementById('q').value.trim().toUpperCase();
+  return DATA.filter(x => (cat==='ALL'||x.cat===cat) && (!q || x.sku.toUpperCase().includes(q) || x.bc.includes(q)));
+}
+function render(){
+  const r = rate();
+  const pct = Math.round(r*100);
+  viewRows = filtered();
+  document.getElementById('tb').innerHTML = viewRows.map((x,i) =>
+    `<tr onclick="openModal(${i})"><td class="imgc">${x.img?`<img class="ph" src="${x.img}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">`:''}<div class="noph" style="${x.img?'display:none':''}">NO<br>PHOTO</div></td>`+
+    `<td class="sku">${esc(x.sku)}</td><td class="bc">${esc(x.bc||'—')}</td><td><span class="cat">${esc(x.cat)}</span></td>`+
+    `<td class="qty">${x.qty}</td><td class="num rrp">${eur(x.rrp)}</td>`+
+    `<td class="num discpct"><span class="off">${pct}% OFF</span></td>`+
+    `<td class="num disc">${eur(discPrice(x,r))}</td></tr>`
+  ).join('');
+  document.getElementById('meta').textContent = `Showing ${viewRows.length} SKU lines · ${viewRows.reduce((a,b)=>a+b.qty,0)} pcs · ${pct}% off RRP · 72 photos loaded · click any row for details`;
+}
+function openModal(i){
+  if(i<0||i>=viewRows.length) return;
+  viewIdx = i;
+  const x = viewRows[i], r = rate(), pct = Math.round(r*100);
+  const big = x.big || x.img;
+  document.getElementById('mframe').innerHTML = big
+    ? `<img src="${big}" alt="${esc(x.sku)}" onerror="this.parentNode.innerHTML='<span style=&quot;color:#94A3B8;font-size:12px&quot;>NO PHOTO</span>'">`
+    : `<span style="color:#94A3B8;font-size:12px">NO PHOTO</span>`;
+  document.getElementById('mcap').textContent = big ? 'Product image · click arrows to browse' : 'No product photo available for this SKU';
+  document.getElementById('msku').textContent = x.sku;
+  document.getElementById('mbc').textContent = x.bc || '—';
+  document.getElementById('mcat').textContent = x.cat;
+  document.getElementById('mqty').textContent = x.qty + ' pcs';
+  document.getElementById('mrrp').textContent = eur(x.rrp);
+  document.getElementById('mpct').textContent = pct + '% OFF';
+  document.getElementById('mlbl').textContent = 'Discounted Price';
+  document.getElementById('mdisc').textContent = eur(discPrice(x,r));
+  document.getElementById('mpos').textContent = `${i+1} of ${viewRows.length}`;
+  document.getElementById('modal').classList.add('open');
+}
+function closeModal(){ document.getElementById('modal').classList.remove('open'); }
+function stepModal(d){ openModal(Math.max(0,Math.min(viewRows.length-1,viewIdx+d))); }
+document.addEventListener('keydown',e=>{ if(!document.getElementById('modal').classList.contains('open'))return; if(e.key==='Escape')closeModal(); if(e.key==='ArrowLeft')stepModal(-1); if(e.key==='ArrowRight')stepModal(1); });
+function exportCSV(){
+  const r = rate(), rows = viewRows;
+  const lines = ['SKU CODE,BARCODE NUMBER,CATEGORY,QTY,MRP/RRP (EUR),DISCOUNTED PRICE (EUR),DISCOUNT %'].concat(
+    rows.map(x=>[x.sku,x.bc,x.cat,x.qty,x.rrp==null?'':x.rrp.toFixed(2),(discPrice(x,r)==null?'':discPrice(x,r).toFixed(2)),Math.round(r*100)].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')));
+  const blob = new Blob([lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='SAHI_DISCOUNT_STOCK_JEWELLERY.csv'; a.click();
+}
+function downloadPDF(){
+  if(!window.jspdf||!window.jspdf.jsPDF){ alert('PDF library not loaded'); return; }
+  const r = rate(), pct = Math.round(r*100), rows = viewRows;
+  const doc = new window.jspdf.jsPDF({orientation:'p',unit:'mm',format:'a4'});
+  const W=210,H=297,M=11,CW=W-2*M;
+  const cols=[15,36,34,24,14,25,20,20];
+  const xs=[M]; for(let i=0;i<cols.length;i++) xs.push(xs[i]+cols[i]);
+  const heads=['IMG','SKU CODE','BARCODE','CATEGORY','QTY','MRP/RRP €','DISCOUNT','DISCOUNT €'];
+  let y=0, page=0;
+  function header(){
+    if(page>0) doc.addPage();
+    page++;
+    doc.setFillColor(135,206,235); doc.rect(0,0,W,22,'F');
+    doc.setTextColor(16,51,63); doc.setFont('helvetica','bold'); doc.setFontSize(15); doc.text('SAHI LONDON',M,10);
+    doc.setFontSize(8); doc.setFont('helvetica','normal');
+    doc.text('DISCOUNT STOCK  ·  JEWELLERY  ·  WAREHOUSE CLEARANCE LIST',M,16);
+    doc.text('Date: 2026-12-27',W-M,10,{align:'right'});
+    doc.text(`${pct}% OFF RRP`,W-M,16,{align:'right'});
+    y=26;
+    doc.setFontSize(7.5); doc.setFont('helvetica','bold');
+    doc.setTextColor(107,114,128);
+    doc.text(`${rows.length} SKU lines  ·  ${rows.reduce((a,b)=>a+b.qty,0).toLocaleString()} pcs  ·  ${rows.filter(x=>x.img).length} product photos`,M,y);
+    y+=5;
+    doc.setFillColor(31,41,55); doc.rect(M,y,CW,8,'F');
+    doc.setTextColor(255,255,255); doc.setFontSize(7.5);
+    heads.forEach((h,i)=>doc.text(h, i>=4 ? xs[i+1]-2 : xs[i]+2, y+5.4, {align:(i>=4?'right':'left')}));
+    y+=8;
+  }
+  header();
+  const RH=15;
+  rows.forEach((x,idx)=>{
+    if(y+RH>H-14){ header(); }
+    const alt = idx%2===1;
+    if(alt){ doc.setFillColor(248,250,252); doc.rect(M,y,CW,RH,'F'); }
+    doc.setDrawColor(227,231,236); doc.setLineWidth(0.2); doc.line(M,y+RH,M+CW,y+RH);
+    const b64 = THUMBS_B64[x.sku];
+    if(b64){ doc.addImage(b64,'JPEG',xs[0]+1.5,y+1.2,12,12); }
+    else { doc.setDrawColor(203,213,225); doc.setLineDashPattern([1,1],0); doc.rect(xs[0]+1.5,y+1.2,12,12); doc.setLineDashPattern([],0);
+           doc.setFontSize(5.5); doc.setTextColor(148,163,184); doc.text('NO',xs[0]+7.5,y+7.5,{align:'center'}); doc.text('PHOTO',xs[0]+7.5,y+10,{align:'center'}); }
+    doc.setTextColor(16,51,63); doc.setFont('helvetica','bold'); doc.setFontSize(7.5);
+    doc.text(String(x.sku), xs[1]+2, y+6.2, {maxWidth:cols[1]-4});
+    doc.setFont('helvetica','normal'); doc.setTextColor(55,65,81); doc.setFontSize(7);
+    doc.text(x.bc||'—', xs[2]+2, y+6.2, {maxWidth:cols[2]-4});
+    doc.text(String(x.cat), xs[3]+2, y+6.2, {maxWidth:cols[3]-4});
+    doc.setFont('helvetica','bold'); doc.text(String(x.qty), xs[4]+cols[4]-2, y+6.2, {align:'right'});
+    doc.setTextColor(138,151,164); doc.setFont('helvetica','normal');
+    doc.text(x.rrp==null?'—':'€'+Number(x.rrp).toFixed(2), xs[5]+cols[5]-2, y+6.2, {align:'right'});
+    doc.setTextColor(156,43,69); doc.setFont('helvetica','bold'); doc.setFontSize(7.5);
+    doc.text(pct+'% OFF', xs[6]+cols[6]-2, y+6.2, {align:'right'});
+    doc.setFontSize(8);
+    doc.text(discPrice(x,r)==null?'—':'€'+Number(discPrice(x,r)).toFixed(2), xs[7]+cols[7]-2, y+6.2, {align:'right'});
+    y+=RH;
+  });
+  for(let p=1;p<=page;p++){
+    doc.setPage(p);
+    doc.setDrawColor(135,206,235); doc.setLineWidth(0.4); doc.line(M,H-12,W-M,H-12);
+    doc.setFontSize(6.5); doc.setFont('helvetica','normal'); doc.setTextColor(107,114,128);
+    doc.text('SAHI LONDON · Private customer catalogue · Jewellery · All prices in EUR',M,H-8);
+    doc.text(`Page ${p} / ${page}`,W-M,H-8,{align:'right'});
+  }
+  doc.save('SAHI_DISCOUNT_STOCK_JEWELLERY.pdf');
+}
+function logout(){ fetch('/api/discount/logout',{method:'POST'}).finally(()=>{ location.href='/login.html'; }); }
+(async()=>{
+  try{
+    const r = await fetch('/discount-stock-data',{cache:'no-store'});
+    if(r.status===401){ location.href='/login.html'; return; }
+    const j = await r.json();
+    DATA = j.rows || [];
+    const isAdmin = !!j.isAdmin;
+    const nav = document.getElementById('nav'), cnav = document.getElementById('cnav'), who = document.getElementById('who');
+    if(nav) nav.style.display = isAdmin ? 'flex' : 'none';
+    if(cnav) cnav.style.display = isAdmin ? 'none' : 'flex';
+    if(who) who.textContent = j.user || '';
+    setCat('ALL');
+    
+  }catch(e){ document.getElementById('meta').textContent='Failed to load catalogue.'; }
+})();
+</script>
+</body>
+</html>

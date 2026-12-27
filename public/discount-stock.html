@@ -126,7 +126,7 @@
       <thead><tr><th style="width:66px">IMG</th><th style="width:180px">SKU CODE</th><th style="width:170px">BARCODE NUMBER</th><th style="width:125px">CATEGORY</th><th style="text-align:right;width:75px">QTY</th><th style="text-align:right;width:110px">MRP / RRP (€)</th><th style="text-align:right;width:95px">DISCOUNT</th><th style="text-align:right;width:130px">DISCOUNTED PRICE (€)</th></tr></thead>
       <tbody id="tb"></tbody>
     </table>
-    <div class="foot"><span>Source: Stock-List-4-VeePee.xlsx · sheet JEWELLERY · MRP/RRP = RSP-Euro, discounted price = 50% off (Wholesale column) by default · click any row for details</span><span>SAHI · Discount Stock · 2026-12-27</span></div>
+    <div class="foot"><span>Source: Stock-List-4-VeePee.xlsx · sheet JEWELLERY · MRP/RRP = RSP-Euro, discounted price = 50% off (Wholesale column) by default · click any row for details</span><span>SAHI LONDON · Discount Stock · 2026-12-27</span></div>
   </div>
 </div>
 
@@ -282,19 +282,20 @@ function downloadPDF(){
   }
   doc.save('SAHI_DISCOUNT_STOCK_JEWELLERY.pdf');
 }
-function logout(){ fetch('/api/discount/logout',{method:'POST'}).finally(()=>{ location.href='/discount-login.html'; }); }
+function logout(){ fetch('/api/discount/logout',{method:'POST'}).finally(()=>{ location.href='/login.html'; }); }
 (async()=>{
   try{
     const r = await fetch('/discount-stock-data',{cache:'no-store'});
-    if(r.status===401){ location.href='/discount-login.html'; return; }
+    if(r.status===401){ location.href='/login.html'; return; }
     const j = await r.json();
     DATA = j.rows || [];
     const isAdmin = !!j.isAdmin;
-    document.getElementById('nav').style.display = isAdmin ? 'flex' : 'none';
-    document.getElementById('cnav').style.display = isAdmin ? 'none' : 'flex';
-    document.getElementById('who').textContent = j.user || '';
+    const nav = document.getElementById('nav'), cnav = document.getElementById('cnav'), who = document.getElementById('who');
+    if(nav) nav.style.display = isAdmin ? 'flex' : 'none';
+    if(cnav) cnav.style.display = isAdmin ? 'none' : 'flex';
+    if(who) who.textContent = j.user || '';
     setCat('ALL');
-    if(isAdmin){ try{ const m=await (await fetch('/api/me')).json(); document.getElementById('authBadge').textContent=`${m.name||m.email} (${m.role})`; }catch(e){} }
+    if(isAdmin){ const badge=document.getElementById('authBadge'); if(badge){ try{ const m=await (await fetch('/api/me')).json(); badge.textContent=`${m.name||m.email} (${m.role})`; }catch(e){} } }
   }catch(e){ document.getElementById('meta').textContent='Failed to load catalogue.'; }
 })();
 </script>

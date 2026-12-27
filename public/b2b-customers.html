@@ -612,7 +612,7 @@
         async function initAuthNav() {
             try {
                 const res = await fetch('/api/me');
-                if (!res.ok) { window.location.href = '/login.html'; return; }
+                if (!res.ok) { window.location.href = '/staff-login.html'; return; }
                 const me = await res.json();
                 if (me.role !== 'ADMIN') {
                     document.body.innerHTML = '<div class="container" style="text-align:center; padding:60px;"><h2>Access Denied</h2><p style="color:#000;">Admin role required.</p></div>';
@@ -634,11 +634,11 @@
                     document.getElementById('logoutLink').addEventListener('click', async (e) => {
                         e.preventDefault();
                         await fetch('/api/logout', { method: 'POST' });
-                        window.location.href = '/login.html';
+                        window.location.href = '/staff-login.html';
                     });
                 }
             } catch (e) {
-                window.location.href = '/login.html';
+                window.location.href = '/staff-login.html';
             }
         }
 

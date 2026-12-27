@@ -1,39 +1,48 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>SAHI Portal - Login</title>
-    <style>
-        body { font-family: Arial, sans-serif; background: #f4f4f4; padding: 20px; display: flex; align-items: center; justify-content: center; min-height: 90vh; }
-        .container { max-width: 380px; width: 100%; background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
-        .company-header { background: #87CEEB; padding: 12px 20px; margin: -30px -30px 20px -30px; border-radius: 8px 8px 0 0; text-align: center; }
-        .company-header .l1 { font-weight: bold; font-size: 15px; color: #000; }
-        .company-header .l2 { font-size: 11px; color: #000; }
-        h2 { color: #333; margin-top: 0; }
-        .form-group { margin-bottom: 15px; }
-        label { display: block; font-weight: bold; margin-bottom: 5px; font-size: 13px; }
-        input { width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; }
-        button { width: 100%; padding: 12px; background: #87CEEB; color: #000; font-weight: bold; border: none; border-radius: 4px; cursor: pointer; margin-top: 10px; }
-        .error-box { background: #fdecea; color: #b71c1c; padding: 10px; border-radius: 4px; margin-top: 12px; font-size: 13px; display: none; }
-        .help { margin-top: 18px; padding-top: 12px; border-top: 1px solid #eee; font-size: 11px; color: #6B7280; text-align: center; line-height: 1.6; }
-        .help a { color: #9C2B45; text-decoration: none; font-weight: bold; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAHI LONDON — Private Customer Access</title>
+<style>
+    * { box-sizing:border-box; }
+    body { font-family:'Segoe UI',Arial,sans-serif; background:linear-gradient(160deg,#EAF6FB 0%,#F4F6F8 55%,#FFF0F4 100%); color:#1F2937; padding:20px; display:flex; align-items:center; justify-content:center; min-height:90vh; }
+    .container { max-width:400px; width:100%; background:white; padding:30px; border-radius:12px; box-shadow:0 10px 34px rgba(16,51,63,.13); overflow:hidden; }
+    .company-header { background:#87CEEB; padding:14px 20px; margin:-30px -30px 20px -30px; text-align:center; }
+    .company-header .l1 { font-weight:bold; font-size:15px; letter-spacing:2px; color:#10333F; }
+    .company-header .l2 { font-size:10px; letter-spacing:1px; color:#10333F; opacity:.85; margin-top:4px; }
+    h2 { color:#10333F; margin-top:0; font-size:18px; }
+    .intro { font-size:12px; color:#6B7280; line-height:1.5; margin:-6px 0 18px; }
+    .form-group { margin-bottom:15px; }
+    label { display:block; font-weight:800; margin-bottom:5px; font-size:10px; letter-spacing:.8px; text-transform:uppercase; color:#10333F; }
+    input { width:100%; padding:10px 12px; border:1px solid #CBD5E1; border-radius:6px; font-size:13px; box-sizing:border-box; outline:none; }
+    input:focus { border-color:#87CEEB; box-shadow:0 0 0 3px rgba(135,206,235,.25); }
+    button { width:100%; padding:12px; background:#1F2937; color:#FFB7C5; font-weight:800; letter-spacing:1px; border:none; border-radius:6px; cursor:pointer; margin-top:6px; font-size:12px; }
+    button:hover { background:#10333F; }
+    .error-box { background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; padding:10px; border-radius:6px; margin-top:12px; font-size:11px; display:none; }
+    .help { margin-top:18px; padding-top:12px; border-top:1px solid #E3E7EC; font-size:11px; color:#6B7280; text-align:center; line-height:1.7; }
+    .help a { color:#9C2B45; text-decoration:none; font-weight:bold; }
+</style>
 </head>
 <body>
     <div class="container">
         <div class="company-header">
             <div class="l1">SAHI LONDON</div>
-            <div class="l2">PRIVATE CUSTOMER ACCESS</div>
+            <div class="l2">DISCOUNT STOCK &nbsp;·&nbsp; PRIVATE CUSTOMER ACCESS</div>
         </div>
         <h2>Sign in</h2>
-        <div class="form-group">
-            <label for="loginId">ID</label>
-            <input type="text" id="loginId" autocomplete="username" placeholder="Your ID (e.g. SAHI2026)" autofocus>
-        </div>
-        <div class="form-group">
-            <label for="password">Password</label>
-            <input type="password" id="password" autocomplete="current-password" placeholder="Your Password">
-        </div>
-        <button onclick="login()">Sign In</button>
+        <p class="intro">Enter the ID and password issued by SAHI LONDON to view your private discount catalogue.</p>
+        <form id="f" onsubmit="login(event)">
+            <div class="form-group">
+                <label for="loginId">ID</label>
+                <input type="text" id="loginId" autocomplete="username" placeholder="Your ID (e.g. SAHI2026)" autofocus>
+            </div>
+            <div class="form-group">
+                <label for="password">Password</label>
+                <input type="password" id="password" autocomplete="current-password" placeholder="Your Password">
+            </div>
+            <button type="submit">OPEN DISCOUNT STOCK</button>
+        </form>
         <div id="errorBox" class="error-box"></div>
         <div class="help">Having trouble logging in? Contact SAHI LONDON<br>
             <a href="mailto:info@sahilondon.com">info@sahilondon.com</a> · WhatsApp <a href="https://wa.me/447518130380" target="_blank" rel="noopener">+44 7518 130380</a>
@@ -41,11 +50,8 @@
     </div>
 
     <script>
-        fetch('/api/setup-status').then(r => r.json()).then(d => {
-            if (d.needsSetup) window.location.href = '/setup.html';
-        });
-
-        async function login() {
+        async function login(e) {
+            e.preventDefault();
             const errorBox = document.getElementById('errorBox');
             errorBox.style.display = 'none';
             const loginId = document.getElementById('loginId').value.trim();
@@ -56,36 +62,24 @@
                 return;
             }
             try {
-                const res = await fetch('/api/login', {
+                const res = await fetch('/api/discount/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ loginId, password })
                 });
                 const data = await res.json();
                 if (!res.ok) {
-                    errorBox.textContent = (data.error || 'Login failed.') + ' Contact SAHI LONDON if you need help.';
+                    errorBox.textContent = (data.error || 'Invalid ID or password.') + ' Contact SAHI LONDON if you need help.';
                     errorBox.style.display = 'block';
                     return;
                 }
-                // If a redirect target was requested (e.g. create-b2b-order with pre-filled items), go there instead
-                const params = new URLSearchParams(window.location.search);
-                const redirect = params.get('redirect');
-                if (redirect && redirect.startsWith('/')) {
-                    window.location.href = redirect;
-                } else {
-                    window.location.href = data.landing || '/';
-                }
-            } catch (e) {
-                errorBox.textContent = 'Connection error.';
+                // Customers can ONLY land on the private discount catalogue.
+                window.location.href = '/discount-stock.html';
+            } catch (err) {
+                errorBox.textContent = 'Connection error. Please try again.';
                 errorBox.style.display = 'block';
             }
         }
-
-        ['loginId', 'password'].forEach(id => {
-            document.getElementById(id).addEventListener('keyup', (e) => {
-                if (e.key === 'Enter') login();
-            });
-        });
     </script>
 </body>
 </html>

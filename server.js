@@ -738,7 +738,7 @@ function defaultLandingFor(role) {
   if (role === 'BUYER') return '/create-po.html';
   if (role === 'ACCOUNTS') return '/accounts.html';
   if (role === 'LOGISTICS') return '/receive-po.html';
-  return '/login.html';
+  return '/staff-login.html';
 }
 
 // Gate a static HTML page: redirects (browser-friendly) instead of JSON errors.
@@ -747,7 +747,7 @@ function requireAuthPage(rolesAllowed) {
     const user = getSessionUser(req);
     if (!user) {
       const originalUrl = req.originalUrl || req.url;
-      return res.redirect('/login.html?redirect=' + encodeURIComponent(originalUrl));
+      return res.redirect('/staff-login.html?redirect=' + encodeURIComponent(originalUrl));
     }
     if (rolesAllowed && !rolesAllowed.includes(user.role)) {
       return res.redirect(defaultLandingFor(user.role));
@@ -1039,18 +1039,25 @@ app.get(['/b2b-customers.html'], requireAuthPage(['ADMIN']), (req, res) => res.s
 app.get(['/create-b2b-order.html'], requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'create-b2b-order.html')));
 app.get('/lookbook.html', (req, res) => res.sendFile(path.join(__dirname, 'public', 'lookbook.html')));
 
+// --- Staff login (internal only; never linked from customer pages) ---
+app.get('/staff-login.html', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(__dirname, 'public', 'staff-login.html'));
+});
+
 // --- Customer-gated DISCOUNT STOCK catalogue (must precede express.static) ---
 app.get(['/discount-stock', '/discount-stock.html'], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  if (!getDiscountPrincipal(req)) {
-    return res.sendFile(path.join(__dirname, 'public', 'discount-login.html'));
-  }
-  res.sendFile(path.join(__dirname, 'public', 'discount-stock.html'));
+  const p = getDiscountPrincipal(req);
+  if (!p) return res.redirect('/login.html');
+  // Third-party customers get a separate HTML with ZERO internal nav/links in source.
+  const file = p.isAdmin ? 'discount-stock.html' : 'discount-stock-customer.html';
+  res.sendFile(path.join(__dirname, 'public', file));
 });
-app.get('/discount-login.html', (req, res) => {
+app.get(['/login.html', '/discount-login.html'], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (getDiscountSession(req)) return res.redirect('/discount-stock.html');
-  res.sendFile(path.join(__dirname, 'public', 'discount-login.html'));
+  res.sendFile(path.join(__dirname, 'public', 'login.html'));
 });
 app.get('/discount-access.html', requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'discount-access.html')));
 app.get('/discount-thumbs.js', requireDiscountAsset, (req, res) => res.sendFile(path.join(__dirname, 'public', 'discount-thumbs.js')));
@@ -1078,7 +1085,12 @@ app.post('/api/discount/login', async (req, res) => {
     const sid = crypto.randomBytes(32).toString('hex');
     discountSessions.set(sid, { loginId: c.login_id, label: c.label || c.login_id, isAdmin: false, accessId: c.id });
     await pool.query('UPDATE discount_access SET last_login_at = NOW() WHERE id = $1', [c.id]);
-    res.setHeader('Set-Cookie', `sahi_discount_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
+    // Customer sign-in wipes any staff session cookie in the same browser,
+    // so a third-party customer can never inherit internal portal privileges.
+    res.setHeader('Set-Cookie', [
+      `sahi_discount_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`,
+      'sahi_session=; HttpOnly; Path=/; Max-Age=0'
+    ]);
     logActivity({ email: c.login_id, role: 'DISCOUNT_CUSTOMER' }, 'DISCOUNT_LOGIN', null, null);
     res.json({ success: true, label: c.label || c.login_id });
   } catch (err) {
@@ -1205,32 +1217,20 @@ app.post('/api/login', async (req, res) => {
     const password = b.password;
     if (!loginId || !password) return res.status(400).json({ error: 'ID and password are required' });
     const r = await pool.query('SELECT * FROM users WHERE email = $1 AND is_active = true', [loginId]);
-    if (r.rows.length) {
-      const u = r.rows[0];
-      if (!verifyPassword(password, u.password_salt, u.password_hash)) {
-        return res.status(401).json({ error: 'Invalid ID or password. Please contact SAHI LONDON if you need help.' });
-      }
-      const sid = crypto.randomBytes(32).toString('hex');
-      sessions.set(sid, { userId: u.id, email: u.email, role: u.role, name: u.name });
-      res.setHeader('Set-Cookie', `sahi_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
-      logActivity({ email: u.email, role: u.role }, 'LOGIN', null, null);
-      return res.json({ success: true, role: u.role, name: u.name, landing: defaultLandingFor(u.role) });
+    if (!r.rows.length) return res.status(401).json({ error: 'Invalid ID or password' });
+    const u = r.rows[0];
+    if (!verifyPassword(password, u.password_salt, u.password_hash)) {
+      return res.status(401).json({ error: 'Invalid ID or password' });
     }
-    // Customer ID (e.g. SAHI2026) issued for DISCOUNT STOCK access
-    const c = await pool.query('SELECT * FROM discount_access WHERE login_id = $1 AND is_active = true', [loginId]);
-    if (c.rows.length) {
-      const cust = c.rows[0];
-      if (!verifyPassword(String(password), cust.password_salt, cust.password_hash)) {
-        return res.status(401).json({ error: 'Invalid ID or password. Please contact SAHI LONDON if you need help.' });
-      }
-      const sid = crypto.randomBytes(32).toString('hex');
-      discountSessions.set(sid, { loginId: cust.login_id, label: cust.label || cust.login_id, isAdmin: false, accessId: cust.id });
-      await pool.query('UPDATE discount_access SET last_login_at = NOW() WHERE id = $1', [cust.id]);
-      res.setHeader('Set-Cookie', `sahi_discount_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
-      logActivity({ email: cust.login_id, role: 'DISCOUNT_CUSTOMER' }, 'DISCOUNT_LOGIN', null, null);
-      return res.json({ success: true, customer: true, label: cust.label || cust.login_id, landing: '/discount-stock.html' });
-    }
-    return res.status(401).json({ error: 'Invalid ID or password. Please contact SAHI LONDON if you need help.' });
+    const sid = crypto.randomBytes(32).toString('hex');
+    sessions.set(sid, { userId: u.id, email: u.email, role: u.role, name: u.name });
+    // Staff sign-in wipes any customer session cookie in the same browser
+    res.setHeader('Set-Cookie', [
+      `sahi_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`,
+      'sahi_discount_session=; HttpOnly; Path=/; Max-Age=0'
+    ]);
+    logActivity({ email: u.email, role: u.role }, 'LOGIN', null, null);
+    return res.json({ success: true, role: u.role, name: u.name, landing: defaultLandingFor(u.role) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });

@@ -569,7 +569,7 @@
         async function initAuthNav() {
             try {
                 const res = await fetch('/api/me');
-                if (!res.ok) { window.location.href = '/login.html'; return; }
+                if (!res.ok) { window.location.href = '/staff-login.html'; return; }
                 const me = await res.json();
                 currentUserEmail = me.email;
                 document.querySelectorAll('.nav a').forEach(a => {
@@ -598,13 +598,13 @@
                     document.getElementById('logoutLink').addEventListener('click', async (e) => {
                         e.preventDefault();
                         await fetch('/api/logout', { method: 'POST' });
-                        window.location.href = '/login.html';
+                        window.location.href = '/staff-login.html';
                     });
                 }
                 // Start polling for notification badge.
                 updateNotifBadge();
                 setInterval(updateNotifBadge, 30000);
-            } catch (e) { window.location.href = '/login.html'; }
+            } catch (e) { window.location.href = '/staff-login.html'; }
         }
         initAuthNav();
     </script>

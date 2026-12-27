@@ -44,7 +44,7 @@
 
     <script>
         fetch('/api/setup-status').then(r => r.json()).then(d => {
-            if (!d.needsSetup) window.location.href = '/login.html';
+            if (!d.needsSetup) window.location.href = '/staff-login.html';
         });
 
         async function doSetup() {
@@ -70,7 +70,7 @@
                     errorBox.style.display = 'block';
                     return;
                 }
-                window.location.href = '/login.html';
+                window.location.href = '/staff-login.html';
             } catch (e) {
                 errorBox.textContent = 'Connection error.';
                 errorBox.style.display = 'block';
