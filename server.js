@@ -527,6 +527,24 @@ async function ensureSchema() {
     console.error('b2b_customers migration warning:', err.message);
   }
 
+  // Discount stock customer credentials (admin-issued ID + password per customer)
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS discount_access (
+        id SERIAL PRIMARY KEY,
+        login_id TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        last_login_at TIMESTAMP
+      )
+    `);
+  } catch (err) {
+    console.error('discount_access migration warning:', err.message);
+  }
+
   // B2B orders
   try {
     await pool.query(`
@@ -637,278 +655,8 @@ async function ensureSchema() {
   } catch (err) {
     console.error('B2B role migration warning:', err.message);
   }
-
-  // Opening inventory table — records migrated stock counts
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS opening_inventory (
-        id SERIAL PRIMARY KEY,
-        sku TEXT NOT NULL,
-        barcode TEXT,
-        friendly_name TEXT,
-        color TEXT,
-        qty INTEGER NOT NULL,
-        org_id INTEGER NOT NULL DEFAULT 1,
-        created_by TEXT,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      )
-    `);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_oi_sku ON opening_inventory(sku)`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_oi_barcode ON opening_inventory(barcode)`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_oi_org ON opening_inventory(org_id)`);
-    await pool.query(`ALTER TABLE opening_inventory ADD COLUMN IF NOT EXISTS purchase_price NUMERIC DEFAULT 0`);
-    await pool.query(`ALTER TABLE opening_inventory ADD COLUMN IF NOT EXISTS mrp NUMERIC DEFAULT 0`);
-    // Backfill: purchase price comes from item_master.std_cost_rmb when the row
-    // was saved without one
-    await pool.query(`
-      UPDATE opening_inventory oi SET purchase_price = im.std_cost_rmb
-      FROM item_master im
-      WHERE oi.sku = im.sku
-        AND (oi.purchase_price IS NULL OR oi.purchase_price = 0)
-        AND im.std_cost_rmb IS NOT NULL AND im.std_cost_rmb > 0
-    `);
-  } catch (err) {
-    console.error('opening_inventory migration warning:', err.message);
-  }
-
-  // Sales table — sales made from opening stock. Each sale snapshots the cost
-  // at sale time (margin stays true even if registry prices move later) and
-  // deducts qty from opening_inventory. Survives redeploys (Postgres).
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS sales (
-        id SERIAL PRIMARY KEY,
-        sku TEXT NOT NULL,
-        barcode TEXT,
-        friendly_name TEXT,
-        qty INTEGER NOT NULL,
-        unit_price NUMERIC NOT NULL DEFAULT 0,
-        cost_price NUMERIC DEFAULT 0,
-        total NUMERIC NOT NULL DEFAULT 0,
-        margin NUMERIC DEFAULT 0,
-        customer TEXT,
-        invoice_no TEXT,
-        currency TEXT DEFAULT 'CAD',
-        org_id INTEGER NOT NULL DEFAULT 1,
-        created_by TEXT,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      )
-    `);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_sales_sku ON sales(sku)`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at)`);
-  } catch (err) {
-    console.error('sales migration warning:', err.message);
-  }
-
-  // Buyers: per-buyer default markup % for sales invoices (currency already
-  // lives on buyers). Lazy self-heal also exists in GET /api/buyers.
-  try {
-    await pool.query(`ALTER TABLE buyers ADD COLUMN IF NOT EXISTS default_markup_pct NUMERIC DEFAULT 2.5`);
-  } catch (err) {
-    console.error('buyers markup migration warning:', err.message);
-  }
-
-  // customer_orders must exist with the full column set used by the
-  // single-item and batch invoice routes (it was previously assumed to exist).
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS customer_orders (
-        id SERIAL PRIMARY KEY,
-        order_id TEXT NOT NULL,
-        po_reference TEXT,
-        buyer_code TEXT,
-        sku TEXT,
-        item_name TEXT,
-        qty INTEGER NOT NULL DEFAULT 1,
-        markup_percent NUMERIC DEFAULT 0,
-        unit_cost_usd NUMERIC DEFAULT 0,
-        unit_price_usd NUMERIC DEFAULT 0,
-        unit_price_local NUMERIC DEFAULT 0,
-        total_local NUMERIC DEFAULT 0,
-        order_currency TEXT,
-        created_by TEXT,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      )`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_co_order ON customer_orders(order_id)`);
-    for (const col of ['po_reference TEXT', 'buyer_code TEXT', 'sku TEXT', 'item_name TEXT',
-      'qty INTEGER DEFAULT 1', 'markup_percent NUMERIC DEFAULT 0', 'unit_cost_usd NUMERIC DEFAULT 0',
-      'unit_price_usd NUMERIC DEFAULT 0', 'unit_price_local NUMERIC DEFAULT 0',
-      'total_local NUMERIC DEFAULT 0', 'order_currency TEXT', 'created_by TEXT']) {
-      const [name, type] = col.split(' ');
-      await pool.query(`ALTER TABLE customer_orders ADD COLUMN IF NOT EXISTS ${name} ${type}`);
-    }
-    await pool.query(`CREATE SEQUENCE IF NOT EXISTS customer_orders_order_seq START 1001`);
-    // Multi-line invoices store one row per line sharing the same order_id,
-    // so the legacy UNIQUE constraint on order_id must go (it made every
-    // invoice with 2+ lines fail with a duplicate-key error).
-    await pool.query(`ALTER TABLE customer_orders DROP CONSTRAINT IF EXISTS customer_orders_order_id_key`);
-    await pool.query(`ALTER TABLE customer_orders DROP CONSTRAINT IF EXISTS customer_orders_order_id_key1`);
-  } catch (err) {
-    console.error('customer_orders migration warning:', err.message);
-  }
-
-  // Buyer POs (customer purchase orders): what a buyer ordered, fulfilled
-  // later by sales invoices created against the PO.
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS buyer_pos (
-        id SERIAL PRIMARY KEY,
-        po_number TEXT NOT NULL,
-        buyer_code TEXT NOT NULL,
-        po_date DATE,
-        notes TEXT,
-        status TEXT NOT NULL DEFAULT 'OPEN',
-        created_by TEXT,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      )`);
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS buyer_po_lines (
-        id SERIAL PRIMARY KEY,
-        buyer_po_id INTEGER NOT NULL REFERENCES buyer_pos(id) ON DELETE CASCADE,
-        sku TEXT NOT NULL,
-        item_name TEXT,
-        qty INTEGER NOT NULL,
-        invoiced_qty INTEGER NOT NULL DEFAULT 0
-      )`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_bpl_po ON buyer_po_lines(buyer_po_id)`);
-    await pool.query(`ALTER TABLE customer_orders ADD COLUMN IF NOT EXISTS buyer_po_id INTEGER`);
-  } catch (err) {
-    console.error('buyer_pos migration warning:', err.message);
-  }
-
-  // Buyers + Vendors management: ensure tables/columns exist
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS buyers (
-        code TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        currency TEXT NOT NULL DEFAULT 'USD',
-        exchange_rate_to_usd NUMERIC NOT NULL DEFAULT 1,
-        default_markup_pct NUMERIC DEFAULT 2.5,
-        contact TEXT,
-        email TEXT,
-        is_active BOOLEAN NOT NULL DEFAULT true,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
-      )`);
-    for (const col of ["contact TEXT", "email TEXT", "is_active BOOLEAN DEFAULT true",
-      "default_markup_pct NUMERIC DEFAULT 2.5"]) {
-      const [name, type] = col.split(' ');
-      await pool.query(`ALTER TABLE buyers ADD COLUMN IF NOT EXISTS ${name} ${type}`);
-    }
-    await pool.query(`ALTER TABLE vendors ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'RMB'`);
-  } catch (err) {
-    console.error('buyers/vendors migration warning:', err.message);
-  }
-
-  // Add columns to item_master for bulk import support
-  try {
-    await pool.query(`ALTER TABLE item_master ADD COLUMN IF NOT EXISTS collection TEXT`);
-    await pool.query(`ALTER TABLE item_master ADD COLUMN IF NOT EXISTS category TEXT`);
-    await pool.query(`ALTER TABLE item_master ADD COLUMN IF NOT EXISTS original_qty INTEGER DEFAULT 0`);
-    await pool.query(`ALTER TABLE item_master ADD COLUMN IF NOT EXISTS balance_qty INTEGER DEFAULT 0`);
-  } catch (err) {
-    console.error('item_master bulk columns migration warning:', err.message);
-  }
-
-  // Set defaults on NOT NULL columns so bulk import INSERTs don't fail
-  try {
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN category_code SET DEFAULT 'JW'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN year_code SET DEFAULT 'A'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN collection_code SET DEFAULT 'IMP'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN department_code SET DEFAULT '1'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN color_code SET DEFAULT 'n/a'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN material SET DEFAULT 'Unknown'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN hs_code SET DEFAULT '9505100090'`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN std_cost_rmb DROP DEFAULT`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN description SET DEFAULT 'Bulk imported'`);
-    // Make nullable so bulk import (which doesn't set these) won't fail
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN category_code DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN year_code DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN collection_code DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN department_code DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN color_code DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN material DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN hs_code DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN std_cost_rmb DROP NOT NULL`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN description DROP NOT NULL`);
-  } catch (err) {
-    console.error('item_master defaults migration warning:', err.message);
-  }
-
-  // PO delivery date (agreed with vendor at sourcing time).
-  try {
-    await pool.query(`ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_date DATE`);
-  } catch (err) {
-    console.error('purchase_orders delivery_date migration warning:', err.message);
-  }
-
-  // Retail price (RMB) column on item_master — source: Item Master V2 'RSP RMB'.
-  // Keeps cost (std_cost_rmb) + retail (mrp_rmb) side by side on the master row.
-  try {
-    await pool.query(`ALTER TABLE item_master ADD COLUMN IF NOT EXISTS mrp_rmb NUMERIC DEFAULT 0`);
-    await pool.query(`ALTER TABLE item_master ALTER COLUMN mrp_rmb DROP DEFAULT`);
-  } catch (err) {
-    console.error('item_master mrp_rmb migration warning:', err.message);
-  }
-
-  // Ensure inventory table has a unique constraint on (sku, org_id) so
-  // ON CONFLICT DO NOTHING works correctly for bulk import and other inserts
-  try {
-    await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_sku_org ON inventory(sku, org_id)`);
-  } catch (err) {
-    console.error('inventory unique index migration warning:', err.message);
-  }
-
-  // item_master.sku must be unique for every ON CONFLICT (sku) auto-create
-  // (PO / EAN / SKU fallback). If the index is missing, those inserts throw
-  // 'no unique or exclusion constraint matching the ON CONFLICT specification'
-  // and new scanned items silently never get created.
-  try {
-    await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_item_master_sku ON item_master(sku)`);
-  } catch (err) {
-    console.error('item_master sku unique index migration warning:', err.message);
-  }
-
-  // Unmatched barcodes — physical items scanned during opening inventory
-  // whose barcode isn't in item_master yet. Resolved later by matching SKU.
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS unmatched_barcodes (
-        id SERIAL PRIMARY KEY,
-        barcode TEXT NOT NULL,
-        qty INTEGER DEFAULT 1,
-        org_id INTEGER DEFAULT 1,
-        status TEXT DEFAULT 'PENDING',
-        matched_sku TEXT,
-        created_by TEXT,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        resolved_at TIMESTAMPTZ
-      )`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_unmatched_barcode ON unmatched_barcodes(barcode)`);
-  } catch (err) {
-    console.error('unmatched_barcodes table migration warning:', err.message);
-  }
 }
-ensureSchema().then(() => backfillItemCategories()).then(() => backfillEanBarcodes()).then(() => canonicalizeOpeningInventoryBarcodes()).then((r) => {
-  if (r) console.log(`[OI-CANONICALIZE] Startup self-heal: ${r.fixed.length} fixed, ${r.already.length} already correct, ${r.unresolved.length} unresolved`);
-  return autoResolvePendingUnmatched(null, 'startup');
-}).then((r) => {
-  if (r) console.log(`[AUTO-RESOLVE] Startup self-heal: ${r.resolved.length} resolved, ${r.skipped.length} still need manual SKU`);
-  return fixGarbledSkus();
-}).then(() => loadDbPriceRegistryOverlay()).then(() => backfillPricesFromItemPrices()).then(() => reconcileOpeningInventoryPrices()).then(() => {
-  console.log('[PRICE-REGISTRY] Startup self-heal done');
-  // Recurring self-heal is now a BACKUP ONLY. The real trigger lives inline in
-  // POST /api/opening-inventory (reconcile runs right after each save), because
-  // a 10-minute timer keeps the Neon compute permanently awake: the free plan
-  // includes ~50 CU-hours/month and constant pinging burns it in ~2-3 weeks.
-  // When the quota is hit Neon SUSPENDS the project until the next billing
-  // period and every query (login included) fails with 'Login failed' 500s.
-  // 6h = at most 4 wake-ups a day as a safety net; real traffic still lets the
-  // compute scale to zero between uses.
-  setInterval(() => reconcileOpeningInventoryPrices().catch((e) =>
-    console.error('[PRICE-REGISTRY] periodic reconcile error:', e.message)
-  ), 6 * 60 * 60 * 1000);
-}).catch((e) => console.error('[STARTUP] self-heal chain error:', e.message));
+ensureSchema();
 
 // Record an action in the audit trail. Never lets a logging failure break the
 // actual request - logging is best-effort.
@@ -924,38 +672,9 @@ async function logActivity(user, action, referenceId, details) {
 }
 
 // --- Auth: lightweight, dependency-free (no bcrypt/express-session needed) ---
-// Passwords hashed with Node's built-in scrypt. Session payload is stored
-// directly in the cookie and signed with HMAC-SHA256, so it survives server
-// restarts (Render auto-deploys would otherwise wipe in-memory sessions).
-const SESSION_SECRET = process.env.SESSION_SECRET
-  || 'sahi-mcp-static-fallback-secret-2026-rotate-via-env';
-const sessions = new Map(); // legacy in-memory (kept for /api/logout compat); unused on the cookie path
-
-function signSessionCookie(payload) {
-  const data = JSON.stringify(payload);
-  const b64 = Buffer.from(data).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(b64).digest('base64url');
-  return `${b64}.${sig}`;
-}
-
-function verifySessionCookie(token) {
-  if (!token || typeof token !== 'string') return null;
-  const dot = token.indexOf('.');
-  if (dot < 0) return null;
-  const b64 = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(b64).digest('base64url');
-  if (sig.length !== expected.length) return null;
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
-  try {
-    const obj = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
-    if (!obj || typeof obj !== 'object') return null;
-    if (obj.exp && obj.exp < Date.now()) return null;
-    return obj;
-  } catch {
-    return null;
-  }
-}
+// Passwords hashed with Node's built-in scrypt; sessions are random tokens kept
+// in an in-memory Map and handed to the browser as an HttpOnly cookie.
+const sessions = new Map(); // sessionId -> { userId, email, role, name }
 
 function hashPassword(password, existingSalt) {
   const salt = existingSalt || crypto.randomBytes(16).toString('hex');
@@ -983,15 +702,35 @@ function parseCookies(req) {
 }
 
 function getSessionUser(req) {
-  const token = parseCookies(req)['sahi_session'];
-  if (!token) return null;
-  // Signed cookie path — survives restarts
-  const signed = verifySessionCookie(token);
-  if (signed) {
-    return { userId: signed.userId, email: signed.email, role: signed.role, name: signed.name, company: signed.company, hst_gst: signed.hst_gst, svc: signed.svc === true };
-  }
-  // Legacy: in-memory session id (kept as fallback for back-compat)
-  return sessions.get(token) || null;
+  const sid = parseCookies(req)['sahi_session'];
+  if (!sid) return null;
+  return sessions.get(sid) || null;
+}
+
+// Separate credential gate for the customer-facing DISCOUNT STOCK catalogue.
+// Customer sessions never grant access to internal portal APIs or pages.
+const discountSessions = new Map(); // sid -> { loginId, label, isAdmin, accessId }
+function getDiscountSession(req) {
+  const sid = parseCookies(req)['sahi_discount_session'];
+  if (!sid) return null;
+  return discountSessions.get(sid) || null;
+}
+function getDiscountPrincipal(req) {
+  const d = getDiscountSession(req);
+  if (d) return d;
+  const u = getSessionUser(req);
+  if (u && u.role === 'ADMIN') return { loginId: u.email, label: u.name || 'Admin', isAdmin: true };
+  return null;
+}
+function requireDiscountAsset(req, res, next) {
+  if (!getDiscountPrincipal(req)) return res.status(401).end();
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+}
+function requireAdminApi(req, res, next) {
+  const u = getSessionUser(req);
+  if (!u || u.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+  next();
 }
 
 function defaultLandingFor(role) {
@@ -1030,42 +769,6 @@ function requireAuthApi(rolesAllowed) {
     next();
   };
 }
-
-// ---------- STRICT COMPLIANCE GATE: PO approval authority is human-only ----------
-// A session minted with { svc: true } is a machine/service session (the PO build
-// pipeline). Service sessions may create items, create POs and SUBMIT them, but can
-// never approve, reject or issue one. Approval belongs to a human admin who is
-// logged in through /login. Two independent keys are required, so neither a stray
-// scripted POST nor a forgotten probe can ever flip a PO to APPROVED:
-//   key 1  the session must not be a service session (svc !== true)
-//   key 2  the request must carry X-Human-Confirm: <po_id> matching the target PO
-// Every refusal is written to activity_log as HUMAN_APPROVAL_BLOCKED.
-const HUMAN_ONLY_PO_ACTION = { approve: 'approve', reject: 'reject', issue: 'issue' };
-function requireHumanPOAction(action) {
-  return async (req, res, next) => {
-    const user = req.user || {};
-    const poId = req.params.po_id;
-    const confirm = String(req.get('X-Human-Confirm') || '').trim();
-    if (user.svc === true) {
-      await logActivity(user, 'HUMAN_APPROVAL_BLOCKED', poId, {
-        action, reason: 'service session may not perform this action', path: req.originalUrl
-      });
-      return res.status(403).json({
-        error: 'Service sessions may not approve, reject or issue purchase orders. Approval is human-only.'
-      });
-    }
-    if (confirm !== String(poId)) {
-      await logActivity(user, 'HUMAN_APPROVAL_BLOCKED', poId, {
-        action, reason: 'missing or mismatched X-Human-Confirm header', path: req.originalUrl
-      });
-      return res.status(428).json({
-        error: 'Human confirmation required. Re-send with header X-Human-Confirm: ' + poId
-      });
-    }
-    next();
-  };
-}
-// -------------------------------------------------------------------------------
 
 // Increase (or decrease, with a negative delta) on-hand quantity for a sku at a site.
 async function adjustInventory(client, sku, org_id, delta) {
@@ -1334,9 +1037,134 @@ app.get(['/admin-users.html'], requireAuthPage(['ADMIN']), (req, res) => res.sen
 app.get(['/b2b-orders.html'], requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'b2b-orders.html')));
 app.get(['/b2b-customers.html'], requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'b2b-customers.html')));
 app.get(['/create-b2b-order.html'], requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'create-b2b-order.html')));
-app.get(['/dashboard.html', '/dashboard'], requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'dashboard.html')));
-app.get(['/myntra.html', '/myntra'], requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'myntra.html')));
 app.get('/lookbook.html', (req, res) => res.sendFile(path.join(__dirname, 'public', 'lookbook.html')));
+
+// --- Customer-gated DISCOUNT STOCK catalogue (must precede express.static) ---
+app.get(['/discount-stock', '/discount-stock.html'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!getDiscountPrincipal(req)) {
+    return res.sendFile(path.join(__dirname, 'public', 'discount-login.html'));
+  }
+  res.sendFile(path.join(__dirname, 'public', 'discount-stock.html'));
+});
+app.get('/discount-login.html', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (getDiscountSession(req)) return res.redirect('/discount-stock.html');
+  res.sendFile(path.join(__dirname, 'public', 'discount-login.html'));
+});
+app.get('/discount-access.html', requireAuthPage(['ADMIN']), (req, res) => res.sendFile(path.join(__dirname, 'public', 'discount-access.html')));
+app.get('/discount-thumbs.js', requireDiscountAsset, (req, res) => res.sendFile(path.join(__dirname, 'public', 'discount-thumbs.js')));
+app.use('/images/discount', requireDiscountAsset, express.static(path.join(__dirname, 'public', 'images', 'discount')));
+app.get('/discount-stock-data', requireDiscountAsset, (req, res) => {
+  try {
+    const p = getDiscountPrincipal(req);
+    const rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'discount-stock-data.json'), 'utf8'));
+    res.json({ rows, isAdmin: !!p.isAdmin, user: p.label || p.loginId });
+  } catch (err) {
+    console.error('Discount data error:', err.message);
+    res.status(500).json({ error: 'Failed to load discount stock data' });
+  }
+});
+app.post('/api/discount/login', async (req, res) => {
+  try {
+    const { loginId, password } = req.body || {};
+    if (!loginId || !password) return res.status(400).json({ error: 'Customer ID and password are required.' });
+    const r = await pool.query('SELECT * FROM discount_access WHERE login_id = $1 AND is_active = true', [String(loginId).trim()]);
+    if (!r.rows.length) return res.status(401).json({ error: 'Invalid customer ID or password.' });
+    const c = r.rows[0];
+    if (!verifyPassword(String(password), c.password_salt, c.password_hash)) {
+      return res.status(401).json({ error: 'Invalid customer ID or password.' });
+    }
+    const sid = crypto.randomBytes(32).toString('hex');
+    discountSessions.set(sid, { loginId: c.login_id, label: c.label || c.login_id, isAdmin: false, accessId: c.id });
+    await pool.query('UPDATE discount_access SET last_login_at = NOW() WHERE id = $1', [c.id]);
+    res.setHeader('Set-Cookie', `sahi_discount_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
+    logActivity({ email: c.login_id, role: 'DISCOUNT_CUSTOMER' }, 'DISCOUNT_LOGIN', null, null);
+    res.json({ success: true, label: c.label || c.login_id });
+  } catch (err) {
+    console.error('Discount login error:', err.message);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+app.post('/api/discount/logout', (req, res) => {
+  const sid = parseCookies(req)['sahi_discount_session'];
+  if (sid) discountSessions.delete(sid);
+  res.setHeader('Set-Cookie', 'sahi_discount_session=; HttpOnly; Path=/; Max-Age=0');
+  res.json({ success: true });
+});
+app.get('/api/discount/me', (req, res) => {
+  const p = getDiscountPrincipal(req);
+  if (!p) return res.status(401).json({ error: 'Not authenticated' });
+  res.json({ loginId: p.loginId, label: p.label, isAdmin: !!p.isAdmin });
+});
+app.get('/api/admin/discount-access', requireAdminApi, async (req, res) => {
+  try {
+    const r = await pool.query('SELECT id, login_id, label, is_active, created_at, last_login_at FROM discount_access ORDER BY created_at DESC');
+    res.json(r.rows);
+  } catch (err) {
+    console.error('Discount access list error:', err.message);
+    res.status(500).json({ error: 'Failed to load customer logins' });
+  }
+});
+app.post('/api/admin/discount-access', requireAdminApi, async (req, res) => {
+  try {
+    const { loginId, password, label } = req.body || {};
+    const id = String(loginId || '').trim();
+    const pw = String(password || '');
+    if (!id || !pw) return res.status(400).json({ error: 'Customer ID and password are required.' });
+    if (pw.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    const { salt, hash } = hashPassword(pw);
+    const r = await pool.query(
+      'INSERT INTO discount_access (login_id, label, password_hash, password_salt) VALUES ($1,$2,$3,$4) RETURNING id, login_id, label, is_active, created_at',
+      [id, String(label || '').trim(), hash, salt]
+    );
+    const u = getSessionUser(req);
+    logActivity({ email: u.email, role: 'ADMIN' }, 'DISCOUNT_ACCESS_CREATE', r.rows[0].id, { loginId: id });
+    res.json({ success: true, row: r.rows[0] });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'This Customer ID already exists.' });
+    console.error('Discount access create error:', err.message);
+    res.status(500).json({ error: 'Failed to create customer login' });
+  }
+});
+app.patch('/api/admin/discount-access/:id', requireAdminApi, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { isActive, password, label } = req.body || {};
+    const sets = [], vals = [];
+    if (typeof isActive === 'boolean') { sets.push(`is_active = $${sets.length + 1}`); vals.push(isActive); }
+    if (typeof label === 'string') { sets.push(`label = $${sets.length + 1}`); vals.push(label.trim()); }
+    if (password) {
+      if (String(password).length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      const { salt, hash } = hashPassword(String(password));
+      sets.push(`password_hash = $${sets.length + 1}`, `password_salt = $${sets.length + 2}`);
+      vals.push(hash, salt);
+    }
+    if (!sets.length) return res.status(400).json({ error: 'Nothing to update' });
+    vals.push(id);
+    const r = await pool.query(`UPDATE discount_access SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING id, login_id, label, is_active`, vals);
+    if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
+    for (const [sid, s] of discountSessions) {
+      if (s.accessId === id && (isActive === false || password)) discountSessions.delete(sid);
+    }
+    res.json({ success: true, row: r.rows[0] });
+  } catch (err) {
+    console.error('Discount access update error:', err.message);
+    res.status(500).json({ error: 'Failed to update customer login' });
+  }
+});
+app.delete('/api/admin/discount-access/:id', requireAdminApi, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const r = await pool.query('DELETE FROM discount_access WHERE id = $1 RETURNING id', [id]);
+    if (!r.rows.length) return res.status(404).json({ error: 'Not found' });
+    for (const [sid, s] of discountSessions) if (s.accessId === id) discountSessions.delete(sid);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Discount access delete error:', err.message);
+    res.status(500).json({ error: 'Failed to delete customer login' });
+  }
+});
 
 app.use(express.static('public'));
 
@@ -1380,9 +1208,8 @@ app.post('/api/login', async (req, res) => {
     if (!verifyPassword(password, u.password_salt, u.password_hash)) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    const sessionPayload = { userId: u.id, email: u.email, role: u.role, name: u.name, exp: Date.now() + 7*24*60*60*1000 };
-    const sid = signSessionCookie(sessionPayload);
-    sessions.set(sid, sessionPayload);
+    const sid = crypto.randomBytes(32).toString('hex');
+    sessions.set(sid, { userId: u.id, email: u.email, role: u.role, name: u.name });
     res.setHeader('Set-Cookie', `sahi_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
     logActivity({ email: u.email, role: u.role }, 'LOGIN', null, null);
     res.json({ success: true, role: u.role, name: u.name, landing: defaultLandingFor(u.role) });
@@ -1501,227 +1328,8 @@ app.patch('/api/admin/users/:id/role', requireAuthApi(['ADMIN']), async (req, re
 });
 
 app.get('/api/buyers', requireAuthApi(['ADMIN', 'BUYER', 'ACCOUNTS', 'LOGISTICS']), async (req, res) => {
-  try {
-    let result;
-    try {
-      result = await pool.query("SELECT code, name, currency, exchange_rate_to_usd, default_markup_pct, contact, email, is_active FROM buyers");
-    } catch (e) {
-      // Older deploys: add the default markup column lazily, then retry
-      await pool.query("ALTER TABLE buyers ADD COLUMN IF NOT EXISTS default_markup_pct NUMERIC DEFAULT 2.5");
-      result = await pool.query("SELECT code, name, currency, exchange_rate_to_usd, default_markup_pct, contact, email, is_active FROM buyers");
-    }
-    res.json(result.rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to fetch buyers' });
-  }
-});
-
-// PATCH /api/buyers/:code/markup — set the buyer's default markup % used to
-// auto-fill the invoice markup field.
-app.patch('/api/buyers/:code/markup', requireAuthApi(['ADMIN']), async (req, res) => {
-  try {
-    const pct = parseFloat(req.body && req.body.default_markup_pct);
-    if (isNaN(pct) || pct < 0) return res.status(400).json({ error: 'Invalid markup %' });
-    await pool.query("ALTER TABLE buyers ADD COLUMN IF NOT EXISTS default_markup_pct NUMERIC DEFAULT 2.5");
-    const r = await pool.query(
-      `UPDATE buyers SET default_markup_pct = $1 WHERE code = $2
-       RETURNING code, name, currency, exchange_rate_to_usd, default_markup_pct`,
-      [pct, req.params.code]);
-    if (r.rows.length === 0) return res.status(404).json({ error: 'Buyer not found' });
-    logActivity(req.user, 'BUYER_MARKUP_SET', req.params.code, { default_markup_pct: pct });
-    res.json(r.rows[0]);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to set buyer markup' });
-  }
-});
-
-// POST /api/buyers — create a buyer (the customers SSCL sells to)
-app.post('/api/buyers', requireAuthApi(['ADMIN']), async (req, res) => {
-  try {
-    const { code, name, currency, exchange_rate_to_usd, default_markup_pct, contact, email } = req.body;
-    if (!code || !name) return res.status(400).json({ error: 'Buyer code and name are required' });
-    const r = await pool.query(
-      `INSERT INTO buyers (code, name, currency, exchange_rate_to_usd, default_markup_pct, contact, email, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true)
-       ON CONFLICT (code) DO NOTHING RETURNING *`,
-      [code.trim().toUpperCase(), name.trim(),
-       (currency || 'USD').trim().toUpperCase(),
-       parseFloat(exchange_rate_to_usd) || 1,
-       default_markup_pct === undefined || default_markup_pct === '' ? 2.5 : parseFloat(default_markup_pct),
-       contact || null, email || null]);
-    if (r.rows.length === 0) return res.status(409).json({ error: 'Buyer code already exists' });
-    logActivity(req.user, 'BUYER_CREATED', r.rows[0].code, { name: r.rows[0].name, currency: r.rows[0].currency });
-    res.json({ success: true, buyer: r.rows[0] });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to create buyer: ' + err.message });
-  }
-});
-
-// PATCH /api/buyers/:code — edit a buyer (any provided field)
-app.patch('/api/buyers/:code', requireAuthApi(['ADMIN']), async (req, res) => {
-  try {
-    const fields = ['name', 'currency', 'exchange_rate_to_usd', 'default_markup_pct', 'contact', 'email', 'is_active'];
-    const sets = [], params = [];
-    for (const f of fields) {
-      if (req.body[f] !== undefined) {
-        params.push(f === 'exchange_rate_to_usd' || f === 'default_markup_pct' ? parseFloat(req.body[f]) : req.body[f]);
-        sets.push(`${f} = $${params.length}`);
-      }
-    }
-    if (!sets.length) return res.status(400).json({ error: 'Nothing to update' });
-    params.push(req.params.code);
-    const r = await pool.query(
-      `UPDATE buyers SET ${sets.join(', ')} WHERE code = $${params.length} RETURNING *`, params);
-    if (r.rows.length === 0) return res.status(404).json({ error: 'Buyer not found' });
-    logActivity(req.user, 'BUYER_UPDATED', req.params.code, { fields: sets.map(s => s.split(' ')[0]) });
-    res.json({ success: true, buyer: r.rows[0] });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to update buyer: ' + err.message });
-  }
-});
-
-// PATCH /api/vendors/:code — edit a vendor (any provided field)
-// ---------- Buyer POs (customer purchase orders from buyers) ----------
-app.get('/api/buyer-pos', requireAuthApi(['ADMIN', 'BUYER', 'ACCOUNTS', 'LOGISTICS']), async (req, res) => {
-  try {
-    const params = [];
-    let where = '';
-    if (req.query.status) { params.push(req.query.status); where = 'WHERE p.status = $1'; }
-    const r = await pool.query(`
-      SELECT p.id, p.po_number, p.buyer_code, b.name AS buyer_name, p.po_date, p.notes, p.status,
-             p.created_at, p.created_by,
-             COALESCE(SUM(l.qty), 0) AS total_qty,
-             COALESCE(SUM(l.invoiced_qty), 0) AS invoiced_qty,
-             COUNT(l.id) AS line_count
-      FROM buyer_pos p
-      LEFT JOIN buyer_po_lines l ON l.buyer_po_id = p.id
-      LEFT JOIN buyers b ON b.code = p.buyer_code
-      ${where}
-      GROUP BY p.id, b.name
-      ORDER BY p.id DESC`, params);
-    res.json(r.rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to list buyer POs: ' + err.message });
-  }
-});
-
-app.get('/api/buyer-pos/:id', requireAuthApi(['ADMIN', 'BUYER', 'ACCOUNTS', 'LOGISTICS']), async (req, res) => {
-  try {
-    const h = await pool.query(
-      `SELECT p.*, b.name AS buyer_name, b.currency FROM buyer_pos p
-       LEFT JOIN buyers b ON b.code = p.buyer_code WHERE p.id = $1`, [req.params.id]);
-    if (h.rows.length === 0) return res.status(404).json({ error: 'Buyer PO not found' });
-    const l = await pool.query(
-      `SELECT id, sku, item_name, qty, invoiced_qty FROM buyer_po_lines WHERE buyer_po_id = $1 ORDER BY id`, [req.params.id]);
-    res.json({ ...h.rows[0], lines: l.rows });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to load buyer PO: ' + err.message });
-  }
-});
-
-app.post('/api/buyer-pos', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { po_number, buyer_code, po_date, notes, lines } = req.body || {};
-  // Blank PO number is fine — the system auto-numbers it (BPO-<id>) after insert,
-  // so a scan session is never wasted on a validation error.
-  if (!buyer_code) return res.status(400).json({ error: 'buyer_code is required' });
-  if (!Array.isArray(lines) || lines.length === 0) return res.status(400).json({ error: 'Add at least one line item' });
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const b = await client.query(`SELECT code, name FROM buyers WHERE UPPER(code) = UPPER($1)`, [buyer_code]);
-    if (b.rows.length === 0) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Buyer not found: ' + buyer_code }); }
-    const clean = [];
-    for (const l of lines) {
-      const qty = parseInt(l.qty, 10);
-      if (!l.sku || !qty || qty <= 0) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Each line needs a SKU and qty > 0' }); }
-      const im = await client.query(`SELECT friendly_name FROM item_master WHERE UPPER(sku) = UPPER($1)`, [l.sku]);
-      if (im.rows.length === 0) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Unknown SKU: ' + l.sku }); }
-      clean.push({ sku: l.sku, item_name: im.rows[0].friendly_name, qty });
-    }
-    const ins = await client.query(
-      `INSERT INTO buyer_pos (po_number, buyer_code, po_date, notes, status, created_by)
-       VALUES ($1, $2, $3, $4, 'OPEN', $5) RETURNING id`,
-      [(po_number || '').trim() || 'PENDING', b.rows[0].code, po_date || null, notes || null, req.user.email]);
-    const poId = ins.rows[0].id;
-    let finalPoNumber = (po_number || '').trim();
-    if (!finalPoNumber) {
-      finalPoNumber = 'BPO-' + poId;
-      await client.query(`UPDATE buyer_pos SET po_number = $1 WHERE id = $2`, [finalPoNumber, poId]);
-    }
-    for (const c of clean) {
-      await client.query(
-        `INSERT INTO buyer_po_lines (buyer_po_id, sku, item_name, qty) VALUES ($1, $2, $3, $4)`,
-        [poId, c.sku, c.item_name, c.qty]);
-    }
-    await client.query('COMMIT');
-    logActivity(req.user, 'BUYER_PO_CREATED', String(poId), { po_number: finalPoNumber, buyer_code: b.rows[0].code, lines: clean.length, auto_numbered: !(po_number || '').trim() });
-    res.json({ success: true, id: poId, po_number: finalPoNumber, buyer_code: b.rows[0].code });
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) { /* noop */ }
-    console.error(err);
-    res.status(500).json({ error: 'Failed to create buyer PO: ' + err.message });
-  } finally {
-    client.release();
-  }
-});
-
-app.patch('/api/buyer-pos/:id/cancel', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const r = await pool.query(
-      `UPDATE buyer_pos SET status = 'CANCELLED' WHERE id = $1 AND status = 'OPEN' RETURNING id, po_number`,
-      [req.params.id]);
-    if (r.rows.length === 0) return res.status(400).json({ error: 'Only OPEN buyer POs can be cancelled (or PO not found)' });
-    logActivity(req.user, 'BUYER_PO_CANCELLED', String(req.params.id), { po_number: r.rows[0].po_number });
-    res.json({ success: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to cancel buyer PO: ' + err.message });
-  }
-});
-
-app.delete('/api/buyer-pos/:id', requireAuthApi(['ADMIN']), async (req, res) => {
-  try {
-    const inv = await pool.query(`SELECT COALESCE(SUM(invoiced_qty), 0) AS n FROM buyer_po_lines WHERE buyer_po_id = $1`, [req.params.id]);
-    if (parseInt(inv.rows[0].n) > 0) {
-      return res.status(400).json({ error: 'This buyer PO already has invoiced qty — void those invoices first, or cancel the PO instead' });
-    }
-    const r = await pool.query(`DELETE FROM buyer_pos WHERE id = $1 RETURNING po_number`, [req.params.id]);
-    if (r.rows.length === 0) return res.status(404).json({ error: 'Buyer PO not found' });
-    logActivity(req.user, 'BUYER_PO_DELETED', String(req.params.id), { po_number: r.rows[0].po_number });
-    res.json({ success: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to delete buyer PO: ' + err.message });
-  }
-});
-
-app.patch('/api/vendors/:code', requireAuthApi(['ADMIN']), async (req, res) => {
-  try {
-    const fields = ['vendor_name', 'category', 'city', 'contact', 'email', 'currency', 'is_active'];
-    const sets = [], params = [];
-    for (const f of fields) {
-      if (req.body[f] !== undefined) {
-        params.push(req.body[f]);
-        sets.push(`${f} = $${params.length}`);
-      }
-    }
-    if (!sets.length) return res.status(400).json({ error: 'Nothing to update' });
-    params.push(req.params.code);
-    const r = await pool.query(
-      `UPDATE vendors SET ${sets.join(', ')} WHERE vendor_code = $${params.length} RETURNING *`, params);
-    if (r.rows.length === 0) return res.status(404).json({ error: 'Vendor not found' });
-    logActivity(req.user, 'VENDOR_UPDATED', req.params.code, { fields: sets.map(s => s.split(' ')[0]) });
-    res.json({ success: true, vendor: r.rows[0] });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to update vendor: ' + err.message });
-  }
+  const result = await pool.query("SELECT code, name, currency, exchange_rate_to_usd FROM buyers");
+  res.json(result.rows);
 });
 
 app.get('/api/vendors', requireAuthApi(['ADMIN', 'BUYER', 'ACCOUNTS', 'LOGISTICS']), async (req, res) => {
@@ -1736,16 +1344,16 @@ app.get('/api/vendors', requireAuthApi(['ADMIN', 'BUYER', 'ACCOUNTS', 'LOGISTICS
 
 app.post('/api/vendors', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
   try {
-    const { vendor_code, vendor_name, category, city, contact, email, currency } = req.body;
+    const { vendor_code, vendor_name, category, city, contact, email } = req.body;
     if (!vendor_code || !vendor_name || !category) {
       return res.status(400).json({ error: "vendor_code, vendor_name, and category are required" });
     }
     const result = await pool.query(
-      `INSERT INTO vendors (vendor_code, vendor_name, category, city, contact, email, currency, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true)
+      `INSERT INTO vendors (vendor_code, vendor_name, category, city, contact, email, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, true)
        ON CONFLICT (vendor_code) DO NOTHING
        RETURNING *`,
-      [vendor_code, vendor_name, category, city || null, contact || null, email || null, (currency || 'RMB').trim().toUpperCase()]
+      [vendor_code, vendor_name, category, city || null, contact || null, email || null]
     );
     if (result.rows.length === 0) return res.status(409).json({ error: "Vendor code already exists" });
     logActivity(req.user, 'VENDOR_CREATED', vendor_code, { vendor_name });
@@ -1758,7 +1366,7 @@ app.post('/api/vendors', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) =>
 
 app.get('/api/items', requireAuthApi(['ADMIN', 'BUYER', 'ACCOUNTS', 'LOGISTICS']), async (req, res) => {
   const { category } = req.query;
-  let query = "SELECT sku, friendly_name, category_code, year_code, collection_code, department_code, department_name, color_code, material, std_cost_rmb, std_cost_rmb/7.0 as std_cost_usd, status, barcode, vendor_item_number, hs_code, cbm FROM item_master WHERE status IN ('ACTIVE','PENDING_IMAGE')";
+  let query = "SELECT sku, friendly_name, category_code, year_code, collection_code, department_code, department_name, color_code, material, std_cost_rmb, std_cost_rmb/7.0 as std_cost_usd, status, barcode, vendor_item_number, hs_code, cbm FROM item_master WHERE status='ACTIVE'";
   let params = [];
 
   if (category) {
@@ -1794,13 +1402,7 @@ app.post('/api/create-invoice', requireAuthApi(['ADMIN']), async (req, res) => {
     const unit_price_usd = std_cost_usd * markupMultiplier;
     const unit_price_local = unit_price_usd * buyer.exchange_rate_to_usd;
     const total_local = unit_price_local * qty;
-    let order_id;
-    try {
-      const seqRes = await client.query(`SELECT nextval('customer_orders_order_seq') AS n`);
-      order_id = `${buyer_code.substring(0,2)}-${seqRes.rows[0].n}`;
-    } catch (seqErr) {
-      order_id = `${buyer_code.substring(0,2)}-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
-    }
+    const order_id = `${buyer_code.substring(0,2)}-${Date.now().toString().slice(-6)}`;
 
     await adjustInventory(client, sku, HQ_ORG_ID, -qty);
     await client.query(`
@@ -1828,308 +1430,14 @@ app.post('/api/create-invoice', requireAuthApi(['ADMIN']), async (req, res) => {
   } catch (err) {
     await client.query('ROLLBACK');
     console.error(err);
-    res.status(500).json({ error: "Failed to create invoice: " + err.message });
-  } finally {
-    client.release();
-  }
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MULTI-LINE SALES INVOICE — scan items or upload CSV/Excel, one invoice in
-// the buyer's currency. Buyer default markup auto-fills; overridable per line.
-// ─────────────────────────────────────────────────────────────────────────────
-
-const invoiceFileUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
-
-// Normalize a SKU for fuzzy matching: uppercase, "$" -> "S" (OCR/typing garble),
-// then strip separators (- / _ . and spaces). "JWX$SBC401/1" and "JWXSSBC401-1"
-// collapse to the same key JWXSSBC4011.
-function normSkuKey(s) {
-  return String(s || '').trim().toUpperCase().replace(/\$/g, 'S').replace(/[^A-Z0-9]/g, '');
-}
-
-// POST /api/invoice/parse-file — parse an uploaded CSV/XLSX with columns
-// SKU (or Barcode) + Qty. Resolves barcodes via opening_inventory / EAN
-// registry, validates every SKU against item_master, merges duplicates.
-// Returns ready-to-add lines (cost USD) plus any unresolvable values.
-app.post('/api/invoice/parse-file', requireAuthApi(['ADMIN', 'BUYER']), invoiceFileUpload.single('file'), async (req, res) => {
-  try {
-    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-    const XLSX = require('xlsx');
-    let rows;
-    try {
-      const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
-    } catch (e) {
-      return res.status(400).json({ error: 'Could not read file. Use .csv, .xlsx or .xls.' });
-    }
-    const pick = (r, names) => {
-      for (const k of Object.keys(r)) {
-        const norm = String(k).trim().toLowerCase().replace(/[\s_-]/g, '');
-        if (names.includes(norm)) return r[k];
-      }
-      return undefined;
-    };
-    const raw = [];
-    for (const r of rows) {
-      const val = pick(r, ['sku', 'itemcode', 'code', 'barcode', 'ean', 'partnumber']);
-      const qty = parseInt(pick(r, ['qty', 'quantity', 'pcs', 'units', 'count']), 10) || 1;
-      if (val === undefined || String(val).trim() === '') continue;
-      raw.push({ q: String(val).trim(), qty });
-    }
-    if (!raw.length) {
-      return res.status(400).json({ error: 'No rows found. File needs a SKU (or Barcode) column and a Qty column.' });
-    }
-    // normalized SKU index: one query, fuzzy-repairs $/separator garbles
-    const allSkus = await pool.query(`SELECT sku FROM item_master`);
-    const skuIndex = {};
-    for (const row of allSkus.rows) {
-      const k = normSkuKey(row.sku);
-      if (!(k in skuIndex)) skuIndex[k] = row.sku;
-    }
-    const items = [];
-    const notFound = [];
-    for (const { q, qty } of raw) {
-      let sku = null;
-      if (/^\d{6,14}$/.test(q)) {
-        const oi = await pool.query(`SELECT sku FROM opening_inventory WHERE barcode = $1 LIMIT 1`, [q]);
-        if (oi.rows.length) sku = oi.rows[0].sku;
-        if (!sku) sku = (eanRegistry.barcode_to_sku || {})[q] || null;
-      }
-      if (!sku) {
-        const im = await pool.query(`SELECT sku FROM item_master WHERE UPPER(sku) = UPPER($1) LIMIT 1`, [q]);
-        if (im.rows.length) sku = im.rows[0].sku;
-      }
-      if (!sku) {
-        const fuzzy = skuIndex[normSkuKey(q)];
-        if (fuzzy) sku = fuzzy;
-      }
-      if (!sku) { notFound.push(q); continue; }
-      const meta = await pool.query(`SELECT friendly_name, std_cost_rmb FROM item_master WHERE sku = $1`, [sku]);
-      if (!meta.rows.length) { notFound.push(q); continue; }
-      const costUsd = Math.round(((parseFloat(meta.rows[0].std_cost_rmb) || 0) / 7.0) * 100) / 100;
-      const existing = items.find(x => x.sku === sku);
-      if (existing) existing.qty += qty;
-      else items.push({ sku, qty, item_name: meta.rows[0].friendly_name, cost_usd: costUsd });
-    }
-    res.json({ items, notFound });
-  } catch (err) {
-    console.error('Error parsing invoice file:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Deduct invoice qty for one SKU: opening_inventory first (the physically
-// counted stock), falling back to the inventory table. Caller owns the
-// transaction / ROLLBACK.
-async function deductInvoiceStock(client, sku, qty) {
-  const oi = await client.query(
-    `SELECT id, qty FROM opening_inventory WHERE sku = $1 AND qty > 0 ORDER BY created_at ASC FOR UPDATE`, [sku]);
-  const availOi = oi.rows.reduce((s, r) => s + r.qty, 0);
-  if (availOi >= qty) {
-    let remaining = qty;
-    for (const row of oi.rows) {
-      if (remaining <= 0) break;
-      const take = Math.min(row.qty, remaining);
-      await client.query(`UPDATE opening_inventory SET qty = qty - $1 WHERE id = $2`, [take, row.id]);
-      remaining -= take;
-    }
-    return { source: 'opening_inventory', available: availOi };
-  }
-  const onHand = Math.max(await getOnHand(client, sku, HQ_ORG_ID), 0);
-  if (onHand >= qty) {
-    await adjustInventory(client, sku, HQ_ORG_ID, -qty);
-    return { source: 'inventory', available: onHand };
-  }
-  return { source: null, available: availOi + onHand };
-}
-
-// POST /api/create-invoice-batch — one invoice, many lines, buyer currency.
-// Body: { buyer_code, po_reference, items: [{ sku, qty, markup_percent? }] }
-app.post('/api/create-invoice-batch', requireAuthApi(['ADMIN']), async (req, res) => {
-  const { buyer_code, po_reference, items, buyer_po_id } = req.body || {};
-  if (!buyer_code || !Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: 'buyer_code and items[] are required' });
-  }
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const buyerRes = await client.query(
-      "SELECT name, currency, exchange_rate_to_usd, default_markup_pct FROM buyers WHERE code = $1", [buyer_code]);
-    if (buyerRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Buyer not found' }); }
-    const buyer = buyerRes.rows[0];
-    // Optional: fulfill a Buyer PO with this invoice
-    let buyerPo = null;
-    if (buyer_po_id) {
-      const bpRes = await client.query(`SELECT * FROM buyer_pos WHERE id = $1 FOR UPDATE`, [buyer_po_id]);
-      if (bpRes.rows.length === 0) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Buyer PO not found: ' + buyer_po_id }); }
-      buyerPo = bpRes.rows[0];
-      if (buyerPo.status !== 'OPEN') { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Buyer PO ' + buyerPo.po_number + ' is ' + buyerPo.status + ' — only OPEN POs can be invoiced' }); }
-      if (buyerPo.buyer_code !== buyer_code) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Buyer PO ' + buyerPo.po_number + ' belongs to ' + buyerPo.buyer_code + ', but invoice buyer is ' + buyer_code }); }
-    }
-    const effectivePoRef = po_reference || (buyerPo ? buyerPo.po_number : '');
-    // Order id from a Postgres sequence — collision-free by construction
-    // (timestamp-based ids kept colliding with legacy rows on the unique
-    // order_id constraint). Falls back to date+time+random if the sequence
-    // is missing on older deploys.
-    let order_id;
-    try {
-      const seqRes = await client.query(`SELECT nextval('customer_orders_order_seq') AS n`);
-      order_id = `${buyer_code.substring(0, 2)}-${seqRes.rows[0].n}`;
-    } catch (seqErr) {
-      const _d = new Date();
-      const _pad = (n) => String(n).padStart(2, '0');
-      order_id = `${buyer_code.substring(0, 2)}-${_d.getFullYear()}${_pad(_d.getMonth() + 1)}${_pad(_d.getDate())}-${_pad(_d.getHours())}${_pad(_d.getMinutes())}${_pad(_d.getSeconds())}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
-    }
-    const lines = [];
-    for (const it of items) {
-      const qty = parseInt(it.qty, 10);
-      if (!it.sku || !qty || qty <= 0) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({ error: 'Each item needs a sku and qty > 0' });
-      }
-      const im = await client.query(
-        `SELECT friendly_name, std_cost_rmb FROM item_master WHERE UPPER(sku) = UPPER($1)`, [it.sku]);
-      if (im.rows.length === 0) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({ error: `Unknown SKU: ${it.sku}` });
-      }
-      const costUsd = (parseFloat(im.rows[0].std_cost_rmb) || 0) / 7.0;
-      const markup = (it.markup_percent !== undefined && it.markup_percent !== null && it.markup_percent !== '')
-        ? parseFloat(it.markup_percent)
-        : (parseFloat(buyer.default_markup_pct) || 2.5);
-      const stock = await deductInvoiceStock(client, it.sku, qty);
-      if (!stock.source) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({ error: `Insufficient stock for ${it.sku}: only ${stock.available} available` });
-      }
-      const unitPriceUsd = costUsd * (1 + markup / 100);
-      const unitPriceLocal = unitPriceUsd * buyer.exchange_rate_to_usd;
-      const totalLocal = unitPriceLocal * qty;
-      await client.query(`
-        INSERT INTO customer_orders
-        (order_id, po_reference, buyer_code, sku, item_name, qty, markup_percent, unit_cost_usd, unit_price_usd, unit_price_local, total_local, order_currency, created_by, buyer_po_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-        [order_id, effectivePoRef, buyer_code, it.sku, im.rows[0].friendly_name, qty, markup, costUsd, unitPriceUsd, unitPriceLocal, totalLocal, buyer.currency, req.user.email, buyerPo ? buyerPo.id : null]);
-      lines.push({
-        sku: it.sku,
-        item_name: im.rows[0].friendly_name,
-        qty,
-        markup_percent: markup,
-        unit_cost_usd: Math.round(costUsd * 100) / 100,
-        unit_price_local: Math.round(unitPriceLocal * 100) / 100,
-        total_local: Math.round(totalLocal * 100) / 100,
-        stock_source: stock.source
-      });
-    }
-    // Fulfill the Buyer PO (when invoicing against one)
-    let poUnmatched = [];
-    if (buyerPo) {
-      for (const l of lines) {
-        const plRes = await client.query(
-          `SELECT id FROM buyer_po_lines WHERE buyer_po_id = $1 AND UPPER(sku) = UPPER($2) FOR UPDATE`,
-          [buyerPo.id, l.sku]);
-        if (plRes.rows.length === 0) { poUnmatched.push(l.sku); continue; }
-        await client.query(`UPDATE buyer_po_lines SET invoiced_qty = invoiced_qty + $1 WHERE id = $2`, [l.qty, plRes.rows[0].id]);
-      }
-      const remainRes = await client.query(
-        `SELECT COUNT(*)::int AS n FROM buyer_po_lines WHERE buyer_po_id = $1 AND invoiced_qty < qty`, [buyerPo.id]);
-      if (remainRes.rows[0].n === 0) {
-        await client.query(`UPDATE buyer_pos SET status = 'COMPLETED' WHERE id = $1`, [buyerPo.id]);
-      }
-    }
-    await client.query('COMMIT');
-    const grandTotal = lines.reduce((s, l) => s + l.total_local, 0);
-    logActivity(req.user, 'INVOICE_BATCH_CREATED', order_id, { buyer_code, lines: lines.length, total_local: grandTotal.toFixed(2), currency: buyer.currency, buyer_po: buyerPo ? buyerPo.po_number : null });
-    res.json({
-      success: true,
-      order_id,
-      po_reference,
-      buyer_code,
-      buyer_name: buyer.name,
-      currency: buyer.currency,
-      exchange_rate_to_usd: buyer.exchange_rate_to_usd,
-      lines,
-      grand_total_local: Math.round(grandTotal * 100) / 100,
-      buyer_po: buyerPo ? { id: buyerPo.id, po_number: buyerPo.po_number, unmatched_skus: poUnmatched } : null
-    });
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) { /* noop */ }
-    console.error(err);
-    res.status(500).json({ error: 'Failed to create batch invoice: ' + err.message });
-  } finally {
-    client.release();
-  }
-});
-
-// GET /api/invoice-batches — every issued sales invoice (customer_orders),
-// one row per line. The invoice page groups these by order and by the
-// collection token embedded in the SKU (RB, WL, PS, BC, ...).
-app.get('/api/invoice-batches', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const rows = await pool.query(
-      `SELECT order_id, po_reference, buyer_code, sku, item_name, qty,
-              unit_price_local, total_local, order_currency, status, created_at
-       FROM customer_orders
-       ORDER BY created_at DESC, id DESC`);
-    res.json({ orders: rows.rows });
-  } catch (err) {
-    console.error('Error fetching invoice batches:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// DELETE /api/invoice/:orderId — void a sales invoice (ADMIN): deletes all
-// lines of the order and returns each line's qty back to opening_inventory
-// (org 1), so stock counts return to pre-invoice state.
-app.delete('/api/invoice/:orderId', requireAuthApi(['ADMIN']), async (req, res) => {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const linesRes = await client.query(
-      `SELECT id, sku, qty, buyer_po_id FROM customer_orders WHERE order_id = $1 FOR UPDATE`, [req.params.orderId]);
-    if (linesRes.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Invoice not found: ' + req.params.orderId });
-    }
-    for (const line of linesRes.rows) {
-      const oi = await client.query(
-        `SELECT id FROM opening_inventory WHERE sku = $1 AND org_id = $2 ORDER BY created_at ASC LIMIT 1`,
-        [line.sku, HQ_ORG_ID]);
-      if (oi.rows.length) {
-        await client.query(`UPDATE opening_inventory SET qty = qty + $1 WHERE id = $2`, [line.qty, oi.rows[0].id]);
-      } else {
-        await client.query(
-          `INSERT INTO opening_inventory (sku, qty, org_id, created_by) VALUES ($1, $2, $3, $4)`,
-          [line.sku, line.qty, HQ_ORG_ID, 'void-restock']);
-      }
-    }
-    // If lines were fulfilling a Buyer PO, give the invoiced qty back to the PO
-    const poIds = [...new Set(linesRes.rows.map(l => l.buyer_po_id).filter(Boolean))];
-    for (const pid of poIds) {
-      for (const line of linesRes.rows.filter(l => l.buyer_po_id === pid)) {
-        await client.query(
-          `UPDATE buyer_po_lines SET invoiced_qty = GREATEST(0, invoiced_qty - $1) WHERE buyer_po_id = $2 AND UPPER(sku) = UPPER($3)`,
-          [line.qty, pid, line.sku]);
-      }
-      await client.query(`UPDATE buyer_pos SET status = 'OPEN' WHERE id = $1 AND status = 'COMPLETED'`, [pid]);
-    }
-    await client.query(`DELETE FROM customer_orders WHERE order_id = $1`, [req.params.orderId]);
-    await client.query('COMMIT');
-    logActivity(req.user, 'INVOICE_VOIDED', req.params.orderId, { lines_restored: linesRes.rows.length, buyer_pos_restored: poIds });
-    res.json({ success: true, order_id: req.params.orderId, lines_restored: linesRes.rows.length });
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) { /* noop */ }
-    console.error(err);
-    res.status(500).json({ error: 'Failed to void invoice: ' + err.message });
+    res.status(500).json({ error: "Failed to create invoice" });
   } finally {
     client.release();
   }
 });
 
 app.post('/api/create-po', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { vendor_code, po_date, po_currency, exchange_rate, items, invoice_reference, invoice_id, delivery_date } = req.body;
+  const { vendor_code, po_date, po_currency, exchange_rate, items, invoice_reference, invoice_id } = req.body;
   const po_id = `PO-${Date.now().toString().slice(-6)}`;
   
   try {
@@ -2162,11 +1470,10 @@ app.post('/api/create-po', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) 
       const exists = await pool.query("SELECT sku FROM item_master WHERE sku = $1", [item.sku]);
       if (exists.rows.length === 0) {
         const newSku = `${vendorCategory}${yearCode}${collectionCode}-${departmentCode}${Date.now().toString().slice(-3)}-${colorCode}`;
-        const autoBarcode = await allocChinaEan13(pool);
         await pool.query(
-          `INSERT INTO item_master (sku, barcode, friendly_name, category_code, year_code, collection_code, department_code, color_code, hs_code, std_cost_rmb, description, material, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '9505100090', $9, $10, $11, $12)`,
-          [newSku, autoBarcode, `Auto-created ${newSku}`, vendorCategory, yearCode, collectionCode, departmentCode, colorCode, item.unit_price * 7.0, 'New Item', material, req.user.email]
+          `INSERT INTO item_master (sku, friendly_name, category_code, year_code, collection_code, department_code, color_code, hs_code, std_cost_rmb, description, material, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, '9505100090', $8, $9, $10, $11)`,
+          [newSku, `Auto-created ${newSku}`, vendorCategory, yearCode, collectionCode, departmentCode, colorCode, item.unit_price * 7.0, 'New Item', material, req.user.email]
         );
         await pool.query("INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0)", [newSku]);
         item.sku = newSku;
@@ -2194,9 +1501,9 @@ app.post('/api/create-po', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) 
     const balance_usd = total_usd * 0.70;
 
     await pool.query(
-      `INSERT INTO purchase_orders (po_id, vendor_code, po_date, invoice_currency, exchange_rate_to_rmb, status, total_rmb, total_usd, deposit_usd, balance_usd, created_by, invoice_reference, invoice_id, delivery_date)
-       VALUES ($1, $2, $3, $4, $5, 'DRAFT', $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [po_id, vendor_code, po_date, po_currency, exchange_rate_to_rmb, total_rmb, total_usd, deposit_usd, balance_usd, req.user.email, resolvedInvoiceRef, resolvedInvoiceId, delivery_date || null]
+      `INSERT INTO purchase_orders (po_id, vendor_code, po_date, invoice_currency, exchange_rate_to_rmb, status, total_rmb, total_usd, deposit_usd, balance_usd, created_by, invoice_reference, invoice_id)
+       VALUES ($1, $2, $3, $4, $5, 'DRAFT', $6, $7, $8, $9, $10, $11, $12)`,
+      [po_id, vendor_code, po_date, po_currency, exchange_rate_to_rmb, total_rmb, total_usd, deposit_usd, balance_usd, req.user.email, resolvedInvoiceRef, resolvedInvoiceId]
     );
 
     for (const item of items) {
@@ -2238,7 +1545,6 @@ app.post('/api/create-po', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) 
       balance_rmb: balance_rmb.toFixed(2),
       invoice_reference: resolvedInvoiceRef,
       invoice_id: resolvedInvoiceId,
-      delivery_date: delivery_date || null,
       items: lineItemsRes.rows
     });
 
@@ -2534,7 +1840,7 @@ app.post('/api/purchase-orders/:po_id/submit', requireAuthApi(['ADMIN', 'BUYER']
 });
 
 // Approve a SUBMITTED PO. Only ADMIN can approve.
-app.post('/api/purchase-orders/:po_id/approve', requireAuthApi(['ADMIN']), requireHumanPOAction(HUMAN_ONLY_PO_ACTION.approve), async (req, res) => {
+app.post('/api/purchase-orders/:po_id/approve', requireAuthApi(['ADMIN']), async (req, res) => {
   try {
     const r = await pool.query('SELECT status, version FROM purchase_orders WHERE po_id = $1', [req.params.po_id]);
     if (r.rows.length === 0) return res.status(404).json({ error: 'PO not found' });
@@ -2561,7 +1867,7 @@ app.post('/api/purchase-orders/:po_id/approve', requireAuthApi(['ADMIN']), requi
 });
 
 // Reject a SUBMITTED PO. Sends it back to DRAFT with a reason.
-app.post('/api/purchase-orders/:po_id/reject', requireAuthApi(['ADMIN']), requireHumanPOAction(HUMAN_ONLY_PO_ACTION.reject), async (req, res) => {
+app.post('/api/purchase-orders/:po_id/reject', requireAuthApi(['ADMIN']), async (req, res) => {
   const { reason } = req.body;
   try {
     const r = await pool.query('SELECT status, version FROM purchase_orders WHERE po_id = $1', [req.params.po_id]);
@@ -2589,7 +1895,7 @@ app.post('/api/purchase-orders/:po_id/reject', requireAuthApi(['ADMIN']), requir
 });
 
 // Issue an APPROVED PO to the supplier (dispatch). Transitions to ISSUED.
-app.post('/api/purchase-orders/:po_id/issue', requireAuthApi(['ADMIN', 'BUYER']), requireHumanPOAction(HUMAN_ONLY_PO_ACTION.issue), async (req, res) => {
+app.post('/api/purchase-orders/:po_id/issue', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
   try {
     const r = await pool.query('SELECT status, version FROM purchase_orders WHERE po_id = $1', [req.params.po_id]);
     if (r.rows.length === 0) return res.status(404).json({ error: 'PO not found' });
@@ -2726,25 +2032,6 @@ app.post('/api/items/:sku/upload-image', requireAuthApi(['ADMIN', 'BUYER']), ima
   }
 });
 
-// Mark an item as having an image (auto-promote PENDING_IMAGE -> ACTIVE).
-// Used by the items grid when an <img onload> fires for a SKU whose status
-// is still PENDING_IMAGE.  Idempotent — no-op if already ACTIVE.
-app.post('/api/items/:sku/mark-has-image', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const result = await pool.query(
-      `UPDATE item_master
-       SET status = 'ACTIVE'
-       WHERE sku = $1 AND status = 'PENDING_IMAGE'
-       RETURNING sku, status`,
-      [req.params.sku]
-    );
-    res.json({ success: true, updated: result.rowCount, sku: req.params.sku });
-  } catch (err) {
-    console.error('mark-has-image error:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // Acquire an edit lock on an item (pessimistic locking).
 app.post('/api/items/:sku/lock', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
   try {
@@ -2863,38 +2150,29 @@ app.post('/api/upload-invoice', requireAuthApi(['ADMIN', 'BUYER']), upload.singl
     const rawRows = xlsx.utils.sheet_to_json(sheet, { header: 1, defval: "" });
 
     let headerRowIdx = -1, colItemNo = -1, colFriendly = -1, colPrice = -1;
-    let colDeptCode = -1, colDeptName = -1, colColor = -1, colMaterial = -1, colQty = -1;
-
-    // Vendor templates differ: "Item No." vs "Vendor SKU", "UNIT PRICE" vs "Unit Price (RMB)",
-    // "FRIENDLY NAME" vs "Friendly Name". Match case-insensitively on trimmed text and accept
-    // the common aliases instead of failing the whole upload.
-    const h = (cell) => String(cell).trim().toLowerCase().replace(/\s+/g, ' ');
+    let colDeptCode = -1, colDeptName = -1, colColor = -1, colMaterial = -1;
 
     for (let i = 0; i < rawRows.length; i++) {
       const row = rawRows[i];
-      const itemNoIndex = row.findIndex(cell => {
-        const v = h(cell);
-        return v.includes('item no') || v.includes('货号') || v.includes('vendor sku') || v.includes('item code') || v === 'sku';
-      });
+      const itemNoIndex = row.findIndex(cell => String(cell).trim().includes('Item No.') || String(cell).trim().includes('货号') || String(cell).trim().includes('ITEM NO'));
       if (itemNoIndex !== -1) {
         headerRowIdx = i;
         colItemNo = itemNoIndex;
-        colFriendly = row.findIndex(cell => { const v = h(cell); return v.includes('friendly name') || v.includes('item name') || v.includes('product name') || v.includes('name'); });
-        colPrice = row.findIndex(cell => { const v = h(cell); return v.includes('unit price') || v.includes('单价') || v.includes('unti price') || (v.includes('price') && !v.includes('total') && !v.includes('confirmed')); });
-        colQty = row.findIndex(cell => { const v = h(cell); return v.includes('order qty'); });
-        colDeptCode = row.findIndex(cell => h(cell).includes('department code'));
-        colDeptName = row.findIndex(cell => h(cell).includes('department name'));
-        colColor = row.findIndex(cell => { const v = h(cell); return v.includes('color') && !v.includes('department'); });
-        colMaterial = row.findIndex(cell => h(cell).includes('material'));
+        colFriendly = row.findIndex(cell => String(cell).trim().includes('Friendly Name') || String(cell).trim().includes('Item Name') || String(cell).trim().includes('Name'));
+        colPrice = row.findIndex(cell => String(cell).trim().includes('UNTI PRICE') || String(cell).trim().includes('UNIT PRICE') || String(cell).trim().includes('单价') || String(cell).trim().includes('Price'));
+        colDeptCode = row.findIndex(cell => String(cell).trim().includes('Department Code'));
+        colDeptName = row.findIndex(cell => String(cell).trim().includes('Department Name'));
+        colColor = row.findIndex(cell => String(cell).trim().includes('Color') && !String(cell).trim().includes('Department'));
+        colMaterial = row.findIndex(cell => String(cell).trim().includes('Material'));
 
         if (colFriendly === -1 || colDeptCode === -1 || colColor === -1) {
           for (let j = i+1; j < Math.min(i+4, rawRows.length); j++) {
             const nextRow = rawRows[j];
-            if (colFriendly === -1) colFriendly = nextRow.findIndex(cell => { const v = h(cell); return v.includes('friendly name') || v.includes('item name') || v.includes('name'); });
-            if (colDeptCode === -1) colDeptCode = nextRow.findIndex(cell => h(cell).includes('department code'));
-            if (colDeptName === -1) colDeptName = nextRow.findIndex(cell => h(cell).includes('department name'));
-            if (colColor === -1) colColor = nextRow.findIndex(cell => h(cell).includes('color'));
-            if (colMaterial === -1) colMaterial = nextRow.findIndex(cell => h(cell).includes('material'));
+            if (colFriendly === -1) colFriendly = nextRow.findIndex(cell => String(cell).trim().includes('Friendly Name') || String(cell).trim().includes('Item Name') || String(cell).trim().includes('Name'));
+            if (colDeptCode === -1) colDeptCode = nextRow.findIndex(cell => String(cell).trim().includes('Department Code'));
+            if (colDeptName === -1) colDeptName = nextRow.findIndex(cell => String(cell).trim().includes('Department Name'));
+            if (colColor === -1) colColor = nextRow.findIndex(cell => String(cell).trim().includes('Color'));
+            if (colMaterial === -1) colMaterial = nextRow.findIndex(cell => String(cell).trim().includes('Material'));
           }
         }
         break;
@@ -2905,7 +2183,7 @@ app.post('/api/upload-invoice', requireAuthApi(['ADMIN', 'BUYER']), upload.singl
       // Build a helpful error message showing what columns were found
       const foundHeaders = rawRows.length > 0 ? (rawRows[0] || []).map(c => String(c).trim()).filter(Boolean).join(', ') : '(empty file)';
       return res.status(400).json({
-        error: `Could not find required columns. Your file must have an "Item No." (or "Vendor SKU") column and a "UNIT PRICE" column. Found headers: ${foundHeaders}`
+        error: `Could not find required columns. Your file must have "Item No." and "UNIT PRICE" columns. Found headers: ${foundHeaders}`
       });
     }
 
@@ -2923,18 +2201,6 @@ app.post('/api/upload-invoice', requireAuthApi(['ADMIN', 'BUYER']), upload.singl
       priceStr = priceStr.replace(/[^0-9.]/g, '');
       const price = parseFloat(priceStr) || 0;
 
-      // Real ordered quantity when the sheet has an "Order Qty" column; 96 was a
-      // hardcoded placeholder that silently gave every item 96 pcs.
-      const qtyStr = (colQty !== -1 && row[colQty]) ? String(row[colQty]) : '';
-      const qty = parseInt(qtyStr.replace(/[^0-9.]/g, ''), 10) || 96;
-
-      // A Colors cell like "Red, Pink, Purple, Blue" cannot become a SKU color suffix —
-      // keep the first token as an uppercased code (existing templates use GLD / SLV style).
-      if (colorCode.length > 8 || /[,\s]/.test(colorCode)) {
-        const first = colorCode.split(/[,\s]+/).filter(Boolean)[0] || 'SLV';
-        colorCode = first.toUpperCase().slice(0, 6);
-      }
-
       if (!itemNo || price === 0) continue;
 
       items.push({
@@ -2947,7 +2213,7 @@ app.post('/api/upload-invoice', requireAuthApi(['ADMIN', 'BUYER']), upload.singl
         material: material,
         unit_price: price,
         currency: currency,
-        qty: qty
+        qty: 96
       });
     }
     res.json({ success: true, items });
@@ -3618,17 +2884,15 @@ app.post('/api/b2b/login', async (req, res) => {
     }
     // Load company info
     const co = await pool.query('SELECT * FROM b2b_customers WHERE user_id = $1', [u.id]);
-    const sessionPayload = {
+    const sid = crypto.randomBytes(32).toString('hex');
+    sessions.set(sid, {
       userId: u.id,
       email: u.email,
       role: u.role,
       name: u.name,
       company: co.rows.length ? co.rows[0].company_name : '',
-      hst_gst: co.rows.length ? co.rows[0].hst_gst_number || '' : '',
-      exp: Date.now() + 7*24*60*60*1000
-    };
-    const sid = signSessionCookie(sessionPayload);
-    sessions.set(sid, sessionPayload);
+      hst_gst: co.rows.length ? co.rows[0].hst_gst_number || '' : ''
+    });
     res.setHeader('Set-Cookie', `sahi_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
     logActivity({ email: u.email, role: u.role }, 'B2B_LOGIN', null, null);
     res.json({ success: true, name: u.name, company: co.rows[0]?.company_name || '' });
@@ -4270,2628 +3534,6 @@ app.post('/api/b2b/admin/send-thank-you', requireAuthApi(['ADMIN']), async (req,
     details: results
   });
 });
-
-// ════════════════════════════════════════════════════════════════
-// BULK ITEM IMPORT + OPENING INVENTORY
-// ════════════════════════════════════════════════════════════════
-
-// GET /api/items/all — returns ALL items regardless of status (for scanner use)
-app.get('/api/items/all', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const result = await pool.query(
-      `SELECT sku, friendly_name, barcode, collection, category, status,
-              color_code AS color, material, vendor_item_number, std_cost_rmb
-       FROM item_master
-       ORDER BY sku`
-    );
-    res.json(result.rows);
-  } catch (err) {
-    console.error('Error fetching all items:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// DELETE /api/items/all — clean re-import support: wipe all items + inventory
-app.delete('/api/items/all', requireAuthApi(['ADMIN']), async (req, res) => {
-  try {
-    const inv = await pool.query('DELETE FROM inventory');
-    const items = await pool.query('DELETE FROM item_master');
-    res.json({ success: true, deleted: items.rowCount, inventoryDeleted: inv.rowCount });
-  } catch (err) {
-    console.error('Error deleting all items:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Load PO barcode index on startup — falls through when barcode lookup misses item_master
-let poBarcodeIndex = {};
-try {
-  const fs = require('fs');
-  const path = require('path');
-  const idxPath = path.join(__dirname, 'po_barcode_index.json');
-  if (fs.existsSync(idxPath)) {
-    poBarcodeIndex = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
-    console.log(`[PO-INDEX] Loaded ${Object.keys(poBarcodeIndex).length} barcodes from PO archive`);
-  } else {
-    console.log('[PO-INDEX] No po_barcode_index.json found — fallback disabled');
-  }
-} catch (e) {
-  console.error('[PO-INDEX] Failed to load PO index:', e);
-}
-
-// Load live item master (from Item Master-Live-V2.xlsx) — exact SKU→category/name
-// mapping plus prefix+style-digit derivation rules for the rest
-let itemMasterLive = { items: {}, rules: {} };
-try {
-  const fs2 = require('fs');
-  const path2 = require('path');
-  const imPath = path2.join(__dirname, 'item_master_live.json');
-  if (fs2.existsSync(imPath)) {
-    itemMasterLive = JSON.parse(fs2.readFileSync(imPath, 'utf8'));
-    console.log(`[ITEM-MASTER-LIVE] Loaded ${Object.keys(itemMasterLive.items || {}).length} SKUs from live item master`);
-  } else {
-    console.log('[ITEM-MASTER-LIVE] No item_master_live.json found — category derivation uses rules only');
-  }
-} catch (e) {
-  console.error('[ITEM-MASTER-LIVE] Failed to load:', e);
-}
-
-// Load official EAN barcode registry (from 15-7-2026 EAN Excel export, brand=SAHI).
-// Used to: (1) backfill item_master.barcode at startup, (2) resolve scanned
-// EANs that aren't the primary barcode on an item (size variants).
-let eanRegistry = { barcode_to_sku: {}, sku_to_barcodes: {} };
-try {
-  const fs3 = require('fs');
-  const path3 = require('path');
-  const eanPath = path3.join(__dirname, 'ean_barcodes.json');
-  if (fs3.existsSync(eanPath)) {
-    eanRegistry = JSON.parse(fs3.readFileSync(eanPath, 'utf8'));
-    console.log(`[EAN-REGISTRY] Loaded ${Object.keys(eanRegistry.barcode_to_sku || {}).length} barcodes / ${Object.keys(eanRegistry.sku_to_barcodes || {}).length} SKUs from EAN registry`);
-  } else {
-    console.log('[EAN-REGISTRY] No ean_barcodes.json found — EAN fallback disabled');
-  }
-} catch (e) {
-  console.error('[EAN-REGISTRY] Failed to load:', e);
-}
-
-// Item-Master-wins barcode overlay (SOP: Item Master is the source of truth).
-// ean_barcodes.json was generated per BASE sku and both misses size variants
-// (APAPS503-OWT-1 has no entry) and conflicts with the variant-level EANs
-// recorded in the Item Master (e.g. 6941181219277 is APAPS410 in the
-// generated registry but APAPS503-OWT-1 in the Item Master). Overlaying makes
-// every sku->barcode and barcode->sku lookup follow the Item Master, so saved
-// rows get the correct barcode and physical scans resolve to the right SKU.
-try {
-  let remapped = 0, addedBc = 0, firstConflict = 'none';
-  for (const [sku, it] of Object.entries(itemMasterLive.items || {})) {
-    const bc = it && it.barcode ? String(it.barcode).trim() : '';
-    if (!bc || !/^\d{8,14}$/.test(bc)) continue;
-    const S = String(sku).trim().toUpperCase();
-    const cur = eanRegistry.barcode_to_sku[bc];
-    if (cur && cur !== S) {
-      if (firstConflict === 'none') firstConflict = bc + ': ' + cur + ' -> ' + S;
-      eanRegistry.barcode_to_sku[bc] = S;
-      remapped++;
-    } else if (!cur) {
-      eanRegistry.barcode_to_sku[bc] = S;
-      addedBc++;
-    }
-    const arr = eanRegistry.sku_to_barcodes[S] || [];
-    if (!arr.includes(bc)) eanRegistry.sku_to_barcodes[S] = [bc].concat(arr);
-  }
-  console.log(`[EAN-REGISTRY] Item-Master overlay: ${remapped} remapped, ${addedBc} added; first conflict: ${firstConflict}`);
-} catch (e) {
-  console.error('[EAN-REGISTRY] Item-Master overlay failed:', e.message);
-}
-
-// Price registry (RMB): SKU -> { cost_rmb (buying price), rsp_rmb (retail/MRP) },
-// extracted from 'Item Master-Live-V2.xlsx > Item-Details'. Exact SKU first, then
-// the core SKU (trailing -N variant stripped) as fallback.
-let itemPriceRegistry = { sku_prices: {}, core_prices: {} };
-try {
-  const fsP = require('fs');
-  const pathP = require('path');
-  const pp = pathP.join(__dirname, 'item_prices.json');
-  if (fsP.existsSync(pp)) {
-    itemPriceRegistry = JSON.parse(fsP.readFileSync(pp, 'utf8'));
-    console.log(`[PRICE-REGISTRY] Loaded ${Object.keys(itemPriceRegistry.sku_prices || {}).length} exact / ${Object.keys(itemPriceRegistry.core_prices || {}).length} core SKU prices (RMB)`);
-  } else {
-    console.log('[PRICE-REGISTRY] No item_prices.json found — price fallback disabled');
-  }
-} catch (e) {
-  console.error('[PRICE-REGISTRY] Failed to load:', e.message);
-}
-
-// DB-backed price registry: prices set through the portal (inline CP/SP edit,
-// bulk Save All, scan inputs, Set Price endpoint) are persisted in the
-// price_registry table and WIN over the file registry. The table lives in
-// Postgres, so portal-set prices survive redeploys — updating a price NEVER
-// requires a git push or a GitHub token.
-async function loadDbPriceRegistryOverlay() {
-  try {
-    await pool.query(`CREATE TABLE IF NOT EXISTS price_registry (
-      sku TEXT PRIMARY KEY,
-      cost_rmb NUMERIC,
-      rsp_rmb NUMERIC,
-      source TEXT,
-      updated_at TIMESTAMPTZ DEFAULT NOW()
-    )`);
-    const rows = await pool.query(`SELECT sku, cost_rmb, rsp_rmb FROM price_registry`);
-    let n = 0;
-    for (const r of rows.rows) {
-      const sku = String(r.sku || '').trim().toUpperCase();
-      if (!sku) continue;
-      const entry = Object.assign({}, itemPriceRegistry.sku_prices[sku] || {});
-      if (r.cost_rmb != null && parseFloat(r.cost_rmb) > 0) entry.cost_rmb = parseFloat(r.cost_rmb);
-      if (r.rsp_rmb != null && parseFloat(r.rsp_rmb) > 0) entry.rsp_rmb = parseFloat(r.rsp_rmb);
-      if (!('cost_rmb' in entry) && !('rsp_rmb' in entry)) continue;
-      itemPriceRegistry.sku_prices[sku] = entry;
-      n++;
-    }
-    console.log(`[PRICE-REGISTRY] DB overlay: ${n} portal-set prices applied (DB wins over file)`);
-  } catch (e) {
-    console.error('[PRICE-REGISTRY] DB overlay failed:', e.message);
-  }
-}
-
-// Upsert one SKU's prices into the DB registry + the in-memory view. Only
-// positive values are written; nulls keep whatever is already stored.
-async function upsertPriceRegistry(sku, costRmb, rspRmb, source) {
-  const key = String(sku || '').trim().toUpperCase();
-  if (!key) return;
-  const cost = (costRmb != null && parseFloat(costRmb) > 0) ? parseFloat(costRmb) : null;
-  const rsp = (rspRmb != null && parseFloat(rspRmb) > 0) ? parseFloat(rspRmb) : null;
-  if (cost == null && rsp == null) return;
-  try {
-    await pool.query(
-      `INSERT INTO price_registry (sku, cost_rmb, rsp_rmb, source)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (sku) DO UPDATE SET
-         cost_rmb = COALESCE(EXCLUDED.cost_rmb, price_registry.cost_rmb),
-         rsp_rmb = COALESCE(EXCLUDED.rsp_rmb, price_registry.rsp_rmb),
-         source = EXCLUDED.source,
-         updated_at = NOW()`,
-      [key, cost, rsp, source || 'portal']
-    );
-    const cur = Object.assign({}, itemPriceRegistry.sku_prices[key] || {});
-    if (cost != null) cur.cost_rmb = cost;
-    if (rsp != null) cur.rsp_rmb = rsp;
-    itemPriceRegistry.sku_prices[key] = cur;
-  } catch (e) {
-    console.error('[PRICE-REGISTRY] upsert failed', key, e.message);
-  }
-}
-
-// Look up RMB cost/retail for a SKU: exact match first, then core variant.
-function lookupItemPrices(sku) {
-  const raw = String(sku || '').trim().toUpperCase();
-  if (!raw) return null;
-  const sp = itemPriceRegistry.sku_prices || {};
-  const cp = itemPriceRegistry.core_prices || {};
-  const tryHit = (code) => {
-    if (!code) return null;
-    const hit = sp[code] || (code.replace(/\//g, '-') !== code && sp[code.replace(/\//g, '-')]) || null;
-    const core = code.replace(/\//g, '-').replace(/[-/ ]\d+$/, '');
-    const hit2 = hit || (core && core !== code && cp[core]) || null;
-    if (!hit2) return null;
-    // User SOP: when a source has cost but no retail, MRP (RMB) = 5 x cost,
-    // rounded to the nearest 5.
-    if (!(hit2.rsp_rmb > 0) && hit2.cost_rmb > 0) {
-      return { cost_rmb: hit2.cost_rmb, rsp_rmb: Math.round(hit2.cost_rmb * 5 / 5) * 5 };
-    }
-    return hit2;
-  };
-  const aliasChain = (x) => {
-    let hit = tryHit(x);
-    if (hit) return hit;
-    // SKU alias: opening inventory holds legacy season codes (JW21…, JW22SS…,
-    // JW21AWRF…) for items the Item Master prices with a letter season code
-    // (JWU…, JWV…) — 21st letter = U, 22nd = V. Portal codes are inconsistent
-    // (JW21SAI…, JW21AWRF…, JW22SS…), so try the letter form with and without
-    // an S segment, and with any '+X' add-on suffix stripped.
-    const m = x.match(/^JW(\d{2})(.*)$/);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (n >= 10 && n <= 26) {
-        const letter = String.fromCharCode(64 + n);
-        const rest = m[2];
-        const cands = [
-          'JW' + letter + rest,
-          'JW' + letter + 'S' + rest,
-          'JW' + letter + rest.split('+')[0]
-        ];
-        for (const a of cands) {
-          hit = tryHit(a);
-          if (hit) return hit;
-        }
-      }
-    }
-    return null;
-  };
-  let hit = aliasChain(raw);
-  if (hit) return hit;
-  // Combined T/C code (e.g. 19AWGW302T/C, JW21AWRF303T+C): T = tops (post),
-  // C = clip — same physical earring, same price. Retry with the T form,
-  // then the C form.
-  const tc = raw.match(/^(.*)T[\/+]C(.*)$/);
-  if (tc) {
-    for (const v of [tc[1] + 'T' + tc[2], tc[1] + 'C' + tc[2]]) {
-      hit = aliasChain(v);
-      if (hit) return hit;
-    }
-  }
-  return null;
-}
-
-// Derive product department (EARRING, NECKLACE, HANDBAG, ...) from a SKU.
-// 1. Exact match in the live item master, else 2. prefix + style-number rules:
-//    JW 1xx=BRACELET 2xx=BROOCH 3xx=EARRING 4xx=NECKLACE 5xx=RING 6xx=CHARM
-//    BG any=HANDBAG, AP 2xx=BROOCH 4xx=T-SHIRT 5xx=JERSEY
-function deriveCategory(sku) {
-  const s = String(sku || '').trim().toUpperCase();
-  if (!s) return '';
-  const hit = (itemMasterLive.items || {})[s];
-  if (hit && hit.category) return hit.category;
-  const prefix = s.substring(0, 2);
-  const rules = (itemMasterLive.rules || {})[prefix];
-  if (!rules) return '';
-  if (rules.default) return rules.default;
-  const m = s.match(/(\d{3})/);
-  if (m && rules[m[1][0]]) return rules[m[1][0]];
-  return '';
-}
-
-// One-time backfill: set category/friendly_name on item_master rows that are
-// missing them, using the live item master + derivation rules
-async function backfillItemCategories() {
-  try {
-    const rows = await pool.query(
-      `SELECT sku, friendly_name, category FROM item_master`
-    );
-    let catUpdates = 0, nameUpdates = 0;
-    for (const r of rows.rows) {
-      const cat = deriveCategory(r.sku);
-      const live = (itemMasterLive.items || {})[String(r.sku).trim().toUpperCase()];
-      const realName = live && live.item_name ? live.item_name : '';
-      const updates = [];
-      const params = [];
-      if (cat && (!r.category || r.category === '')) {
-        updates.push(`category = $${params.length + 1}`);
-        params.push(cat);
-        catUpdates++;
-      }
-      if (realName && (!r.friendly_name || r.friendly_name === r.sku)) {
-        updates.push(`friendly_name = $${params.length + 1}`);
-        params.push(realName);
-        nameUpdates++;
-      }
-      if (updates.length > 0) {
-        params.push(r.sku);
-        await pool.query(`UPDATE item_master SET ${updates.join(', ')} WHERE sku = $${params.length}`, params);
-      }
-    }
-    console.log(`[ITEM-MASTER-LIVE] Backfill done: ${catUpdates} categories, ${nameUpdates} names updated`);
-  } catch (e) {
-    console.error('[ITEM-MASTER-LIVE] Backfill failed:', e.message);
-  }
-}
-
-// One-time backfill: assign official EAN barcodes to item_master rows that
-// have no barcode, using the EAN registry (first EAN per SKU)
-async function backfillEanBarcodes() {
-  try {
-    const rows = await pool.query(
-      `SELECT sku FROM item_master WHERE barcode IS NULL OR TRIM(barcode::text) = ''`
-    );
-    let updated = 0;
-    for (const r of rows.rows) {
-      const sku = String(r.sku).trim().toUpperCase();
-      const eans = (eanRegistry.sku_to_barcodes || {})[sku];
-      if (eans && eans.length > 0) {
-        await pool.query(`UPDATE item_master SET barcode = $1 WHERE sku = $2`, [eans[0], r.sku]);
-        updated++;
-      }
-    }
-    console.log(`[EAN-REGISTRY] Backfill done: ${updated} barcodes assigned (of ${rows.rows.length} items missing one)`);
-  } catch (e) {
-    console.error('[EAN-REGISTRY] Backfill failed:', e.message);
-  }
-}
-
-// One-time backfill: fill purchase_price / mrp on opening_inventory rows AND
-// std_cost_rmb / mrp_rmb on item_master rows from the RMB price registry
-// (item_prices.json) where the column is still blank / 0. Idempotent.
-async function backfillPricesFromItemPrices() {
-  try {
-    // 1. opening_inventory rows (blank / zero purchase price or MRP)
-    const rows = await pool.query(
-      `SELECT id, sku, purchase_price, mrp FROM opening_inventory
-        WHERE purchase_price IS NULL OR purchase_price = 0 OR mrp IS NULL OR mrp = 0`
-    );
-    let pp = 0, mp = 0;
-    for (const r of rows.rows) {
-      const pr = lookupItemPrices(r.sku);
-      if (!pr) continue;
-      const sets = [];
-      const params = [];
-      if ((r.purchase_price === null || parseFloat(r.purchase_price) === 0) && pr.cost_rmb != null) {
-        params.push(pr.cost_rmb); sets.push(`purchase_price = $${params.length}`); pp++;
-      }
-      if ((r.mrp === null || parseFloat(r.mrp) === 0) && pr.rsp_rmb != null) {
-        params.push(pr.rsp_rmb); sets.push(`mrp = $${params.length}`); mp++;
-      }
-      if (sets.length > 0) {
-        params.push(r.id);
-        await pool.query(`UPDATE opening_inventory SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
-      }
-    }
-    // 2. item_master rows (blank / zero cost or retail) — enriches the master so
-    //    every future lookup / import carries both prices.
-    const imRows = await pool.query(
-      `SELECT sku, std_cost_rmb, mrp_rmb FROM item_master
-        WHERE std_cost_rmb IS NULL OR std_cost_rmb = 0 OR mrp_rmb IS NULL OR mrp_rmb = 0`
-    );
-    let imPp = 0, imMp = 0;
-    for (const r of imRows.rows) {
-      const pr = lookupItemPrices(r.sku);
-      if (!pr) continue;
-      const sets = [];
-      const params = [];
-      if ((r.std_cost_rmb === null || parseFloat(r.std_cost_rmb) === 0) && pr.cost_rmb != null) {
-        params.push(pr.cost_rmb); sets.push(`std_cost_rmb = $${params.length}`); imPp++;
-      }
-      if ((r.mrp_rmb === null || parseFloat(r.mrp_rmb) === 0) && pr.rsp_rmb != null) {
-        params.push(pr.rsp_rmb); sets.push(`mrp_rmb = $${params.length}`); imMp++;
-      }
-      if (sets.length > 0) {
-        params.push(r.sku);
-        await pool.query(`UPDATE item_master SET ${sets.join(', ')} WHERE sku = $${params.length}`, params);
-      }
-    }
-    console.log(`[PRICE-REGISTRY] Backfill done: opening_inventory ${pp} cost / ${mp} mrp filled; item_master ${imPp} cost / ${imMp} mrp filled`);
-  } catch (e) {
-    console.error('[PRICE-REGISTRY] Backfill failed:', e.message);
-  }
-}
-
-// SKU self-heal: repair known scan-garbled SKU text in opening_inventory.
-// 'JWXXBC' (double X, missing S) is a mis-decode of the real JWXSSBC family —
-// no JWXXBC family exists in any source. Idempotent; runs at boot before the
-// price backfill so garbled rows price correctly.
-async function fixGarbledSkus() {
-  try {
-    const r = await pool.query(
-      `UPDATE opening_inventory SET sku = REPLACE(sku, 'JWXXBC', 'JWXSSBC') WHERE sku LIKE '%JWXXBC%'`
-    );
-    if (r.rowCount > 0) console.log(`[SKU-SELF-HEAL] fixed ${r.rowCount} JWXXBC -> JWXSSBC rows`);
-    return r.rowCount;
-  } catch (e) {
-    console.error('[SKU-SELF-HEAL] failed:', e.message);
-  }
-}
-
-// Reconcile: where the price registry has a NON-ZERO value that differs from a
-// saved opening_inventory row, the registry wins. This corrects rows written
-// earlier from weaker sources (e.g. costs self-mined from POs before the
-// collection sheets were merged) — the registry is the curated source of truth
-// (Item Master + collection cost/sell sheets + user-supplied prices).
-async function reconcileOpeningInventoryPrices() {
-  try {
-    const rows = await pool.query(`SELECT id, sku, purchase_price, mrp FROM opening_inventory`);
-    let cc = 0, mc = 0;
-    for (const r of rows.rows) {
-      const pr = lookupItemPrices(r.sku);
-      if (!pr) continue;
-      const sets = [];
-      const params = [];
-      const curPp = r.purchase_price === null ? null : parseFloat(r.purchase_price);
-      const curMp = r.mrp === null ? null : parseFloat(r.mrp);
-      // Fill-if-empty: null or 0 on the row + a real registry value -> fill it.
-      // (Reconcile used to skip blanks entirely, so rows created after boot by
-      // any path stayed unpriced until the next restart.)
-      if (pr.cost_rmb != null && pr.cost_rmb > 0 && !(curPp > 0)) {
-        params.push(pr.cost_rmb); sets.push(`purchase_price = $${params.length}`); cc++;
-        console.log(`[PRICE-RECONCILE] ${r.sku}: cost ${curPp} -> ${pr.cost_rmb} (fill)`);
-      } else if (pr.cost_rmb != null && pr.cost_rmb > 0 && curPp !== null && Math.abs(curPp - pr.cost_rmb) > 0.005) {
-        params.push(pr.cost_rmb); sets.push(`purchase_price = $${params.length}`); cc++;
-        console.log(`[PRICE-RECONCILE] ${r.sku}: cost ${curPp} -> ${pr.cost_rmb}`);
-      }
-      if (pr.rsp_rmb != null && pr.rsp_rmb > 0 && !(curMp > 0)) {
-        params.push(pr.rsp_rmb); sets.push(`mrp = $${params.length}`); mc++;
-        console.log(`[PRICE-RECONCILE] ${r.sku}: mrp ${curMp} -> ${pr.rsp_rmb} (fill)`);
-      } else if (pr.rsp_rmb != null && pr.rsp_rmb > 0 && curMp !== null && Math.abs(curMp - pr.rsp_rmb) > 0.005) {
-        params.push(pr.rsp_rmb); sets.push(`mrp = $${params.length}`); mc++;
-        console.log(`[PRICE-RECONCILE] ${r.sku}: mrp ${curMp} -> ${pr.rsp_rmb}`);
-      }
-      if (sets.length > 0) {
-        params.push(r.id);
-        await pool.query(`UPDATE opening_inventory SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
-      }
-    }
-    console.log(`[PRICE-RECONCILE] done: ${cc} costs / ${mc} mrps corrected`);
-  } catch (e) {
-    console.error('[PRICE-RECONCILE] failed:', e.message);
-  }
-}
-
-// Fill-if-empty registry prices onto the opening_inventory row(s) for one SKU.
-// Called after every code path that creates/accumulates an OI row so prices
-// appear at creation time, never only on the next boot.
-async function fillOiPricesForSku(sku, orgId) {
-  try {
-    const pr = lookupItemPrices(sku);
-    if (!pr) return;
-    const rows = orgId != null
-      ? await pool.query(
-          `SELECT id, purchase_price, mrp FROM opening_inventory WHERE sku = $1 AND org_id = $2`,
-          [sku, orgId]
-        )
-      : await pool.query(
-          `SELECT id, purchase_price, mrp FROM opening_inventory WHERE sku = $1`,
-          [sku]
-        );
-    for (const r of rows.rows) {
-      const sets = [];
-      const params = [];
-      if (!(parseFloat(r.purchase_price) > 0) && pr.cost_rmb > 0) {
-        params.push(pr.cost_rmb); sets.push(`purchase_price = $${params.length}`);
-      }
-      if (!(parseFloat(r.mrp) > 0) && pr.rsp_rmb > 0) {
-        params.push(pr.rsp_rmb); sets.push(`mrp = $${params.length}`);
-      }
-      if (sets.length > 0) {
-        params.push(r.id);
-        await pool.query(`UPDATE opening_inventory SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
-      }
-    }
-  } catch (e) {
-    console.error('[OI-PRICE-FILL]', sku, e.message);
-  }
-}
-
-// POST /api/price-registry — set the permanent CP / SP for a SKU from the
-// portal. Persists in the price_registry DB table (survives redeploys),
-// updates the in-memory registry, and price-fills any matching
-// opening_inventory rows immediately. No git push / token involved.
-app.post('/api/price-registry', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const sku = String((req.body && req.body.sku) || '').trim().toUpperCase();
-    if (!sku) return res.status(400).json({ error: 'sku is required' });
-    const cost = req.body.cost_rmb;
-    const rsp = req.body.rsp_rmb;
-    if (cost == null && rsp == null) return res.status(400).json({ error: 'cost_rmb and/or rsp_rmb required' });
-    await upsertPriceRegistry(sku, cost, rsp, req.body.source || 'portal-set');
-    const orgId = req.body.org_id != null ? parseInt(req.body.org_id, 10) : null;
-    await fillOiPricesForSku(sku, orgId);
-    res.json({ success: true, sku, cost_rmb: cost, rsp_rmb: rsp });
-  } catch (err) {
-    console.error('Error setting price registry:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// GET /api/items/barcode/:barcode — lookup single item by barcode (for scanner)
-// Fallback chain: item_master → po_barcode_index → 404 (unmatched)
-app.get('/api/items/barcode/:barcode', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const barcode = String(req.params.barcode).trim();
-    const result = await pool.query(
-      `SELECT sku, friendly_name, barcode, collection, category, status,
-              color_code AS color, material, vendor_item_number
-       FROM item_master
-       WHERE TRIM(barcode::text) = $1
-       LIMIT 1`,
-      [barcode]
-    );
-    if (result.rows.length > 0) {
-      return res.json({ ...result.rows[0], source: 'master' });
-    }
-
-    // Fallback: PO archive index — barcode that wasn't imported to item_master yet
-    const poHit = poBarcodeIndex[barcode];
-    if (poHit && poHit.sku) {
-      try {
-        const sku = poHit.sku;
-        // Extract season + 2-char collection_code from SKU pattern: JW22SSBC301T → collection "BC"
-        const skuMatch = sku.match(/^[A-Z]{2}\d{2}[A-Z]{2}([A-Z]{1,4})/);
-        const collectionCode = (skuMatch && skuMatch[1]) ? skuMatch[1].substring(0, 10) : 'IMP';
-        // Derive department (EARRING/NECKLACE/...) + real name from live item master
-        const liveHit = (itemMasterLive.items || {})[sku];
-        const department = deriveCategory(sku);
-        const realName = (liveHit && liveHit.item_name) ? liveHit.item_name : `${department || 'ITEM'} ${sku}`;
-
-        await pool.query(
-          `INSERT INTO item_master (sku, barcode, friendly_name, status,
-             category_code, year_code, collection_code, department_code, color_code,
-             material, hs_code, description, category, created_by)
-           VALUES ($1, $2, $3, 'PENDING_IMAGE',
-             'JW', 'A', $4, '1', 'n/a',
-             'Unknown', '9505100090', 'Auto-created from PO archive', $5, 'system')
-           ON CONFLICT (sku) DO NOTHING`,
-          [sku, barcode, realName, collectionCode, department || null]
-        );
-        // Make sure an inventory row exists for org 1 (HQ Shanghai)
-        await pool.query(
-          `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING`,
-          [sku]
-        );
-
-        // Auto-resolve any PENDING unmatched entries for this barcode — their qty
-        // flows into opening_inventory via UPSERT, so the user doesn't have to re-scan
-        let resolvedOrphans = 0;
-        const pending = await pool.query(
-          `SELECT id, qty, org_id FROM unmatched_barcodes
-             WHERE TRIM(barcode::text) = $1 AND status = 'PENDING'`,
-          [barcode]
-        );
-        for (const ub of pending.rows) {
-          const existingOI = await pool.query(
-            'SELECT id FROM opening_inventory WHERE sku = $1 AND org_id = $2',
-            [sku, ub.org_id]
-          );
-          if (existingOI.rows.length > 0) {
-            await pool.query('UPDATE opening_inventory SET qty = qty + $1, barcode = $2 WHERE id = $3',
-              [ub.qty, barcode, existingOI.rows[0].id]);
-          } else {
-            await pool.query(
-              `INSERT INTO opening_inventory (sku, barcode, friendly_name, color, qty, org_id, created_by)
-               VALUES ($1, $2, $3, 'n/a', $4, $5, 'system')`,
-              [sku, barcode, realName, ub.qty, ub.org_id]
-            );
-          }
-          await fillOiPricesForSku(sku, ub.org_id);
-          await pool.query(
-            `UPDATE unmatched_barcodes SET status = 'RESOLVED', matched_sku = $1, resolved_at = NOW() WHERE id = $2`,
-            [sku, ub.id]
-          );
-          resolvedOrphans++;
-        }
-
-        const newRow = await pool.query(
-          `SELECT sku, friendly_name, barcode, status,
-                  color_code AS color, material, vendor_item_number
-           FROM item_master WHERE sku = $1`,
-          [sku]
-        );
-        if (newRow.rows.length > 0) {
-          console.log(`[PO-FALLBACK] Auto-created ${sku} from barcode ${barcode} (purchased qty: ${poHit.qty_purchased}, orphan resolved: ${resolvedOrphans})`);
-          return res.json({
-            ...newRow.rows[0],
-            source: 'po_fallback',
-            po_qty_purchased: poHit.qty_purchased,
-            po_sources: (poHit.sources || []).slice(0, 3),
-            orphans_resolved: resolvedOrphans
-          });
-        }
-      } catch (autoErr) {
-        console.error('[PO-FALLBACK] Auto-create failed:', autoErr.message);
-      }
-    }
-
-    // Fallback 2: official EAN registry (15-7-2026 EAN Excel export).
-    // Covers size-variant EANs on existing items + old SKUs not yet imported.
-    const eanSku = (eanRegistry.barcode_to_sku || {})[barcode];
-    if (eanSku) {
-      try {
-        const existing = await pool.query(
-          `SELECT sku, friendly_name, barcode, collection, category, status,
-                  color_code AS color, material, vendor_item_number
-           FROM item_master WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`,
-          [eanSku]
-        );
-        if (existing.rows.length > 0) {
-          // Item exists (backfill may have assigned a different/first EAN) —
-          // this scanned EAN still resolves to it via the registry
-          return res.json({ ...existing.rows[0], barcode, source: 'ean_index' });
-        }
-        // Not in item_master at all — auto-create so the scan resolves cleanly
-        const department = deriveCategory(eanSku);
-        const liveHit = (itemMasterLive.items || {})[eanSku];
-        const realName = (liveHit && liveHit.item_name) ? liveHit.item_name : `${department || 'ITEM'} ${eanSku}`;
-        await pool.query(
-          `INSERT INTO item_master (sku, barcode, friendly_name, status,
-             category_code, year_code, collection_code, department_code, color_code,
-             material, hs_code, description, category, created_by)
-           VALUES ($1, $2, $3, 'PENDING_IMAGE',
-             'EAN', 'A', 'IMP', '1', 'n/a',
-             'Unknown', '9505100090', 'Auto-created from EAN registry', $4, 'system')
-           ON CONFLICT (sku) DO NOTHING`,
-          [eanSku, barcode, realName, department || null]
-        );
-        await pool.query(
-          `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING`,
-          [eanSku]
-        );
-        // Auto-resolve any PENDING unmatched entries for this barcode
-        const pendingEan = await pool.query(
-          `SELECT id, qty, org_id FROM unmatched_barcodes
-             WHERE TRIM(barcode::text) = $1 AND status = 'PENDING'`,
-          [barcode]
-        );
-        for (const ub of pendingEan.rows) {
-          const existingOI = await pool.query(
-            'SELECT id FROM opening_inventory WHERE sku = $1 AND org_id = $2',
-            [eanSku, ub.org_id]
-          );
-          if (existingOI.rows.length > 0) {
-            await pool.query('UPDATE opening_inventory SET qty = qty + $1, barcode = $2 WHERE id = $3',
-              [ub.qty, barcode, existingOI.rows[0].id]);
-          } else {
-            await pool.query(
-              `INSERT INTO opening_inventory (sku, barcode, friendly_name, color, qty, org_id, created_by)
-               VALUES ($1, $2, $3, 'n/a', $4, $5, 'system')`,
-              [eanSku, barcode, realName, ub.qty, ub.org_id]
-            );
-          }
-          await fillOiPricesForSku(eanSku, ub.org_id);
-          await pool.query(
-            `UPDATE unmatched_barcodes SET status = 'RESOLVED', matched_sku = $1, resolved_at = NOW() WHERE id = $2`,
-            [eanSku, ub.id]
-          );
-        }
-        const newRow = await pool.query(
-          `SELECT sku, friendly_name, barcode, status,
-                  color_code AS color, material, vendor_item_number
-           FROM item_master WHERE TRIM(UPPER(sku)) = $1`,
-          [eanSku]
-        );
-        if (newRow.rows.length > 0) {
-          console.log(`[EAN-FALLBACK] Auto-created ${eanSku} from barcode ${barcode}`);
-          return res.json({ ...newRow.rows[0], source: 'ean_fallback' });
-        }
-      } catch (eanErr) {
-        console.error('[EAN-FALLBACK] Lookup failed:', eanErr.message);
-      }
-    }
-
-    // Fallback 3: input is a SKU code (typed/scanned the SKU instead of the barcode)
-    const cleanSku = barcode.toUpperCase().replace(/\s+/g, '');
-    const skuRow = await pool.query(
-      `SELECT sku, friendly_name, barcode, collection, category, status,
-              color_code AS color, material, vendor_item_number
-       FROM item_master WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`,
-      [cleanSku]
-    );
-    if (skuRow.rows.length > 0) {
-      const row = { ...skuRow.rows[0] };
-      // SOP: barcode column is always the EAN. If item_master.barcode is empty,
-      // use the EAN registry's primary EAN so the scanner saves a real barcode
-      // (not the scanned SKU text).
-      const regEan = ((eanRegistry.sku_to_barcodes || {})[cleanSku] || [])[0] || null;
-      if ((!row.barcode || !String(row.barcode).trim()) && regEan) {
-        row.barcode = regEan;
-        try {
-          await pool.query('UPDATE item_master SET barcode = $1 WHERE sku = $2', [regEan, row.sku]);
-        } catch (e) { /* non-fatal */ }
-      }
-      return res.json({ ...row, source: 'sku_lookup' });
-    }
-    // SKU known to the EAN registry or live catalog but not yet in item_master — auto-create it
-    const eanForSku = ((eanRegistry.sku_to_barcodes || {})[cleanSku] || [])[0] || null;
-    const liveSkuHit = (itemMasterLive.items || {})[cleanSku];
-    if (eanForSku || liveSkuHit) {
-      try {
-        const department = deriveCategory(cleanSku);
-        const realName = (liveSkuHit && liveSkuHit.item_name) ? liveSkuHit.item_name : `${department || 'ITEM'} ${cleanSku}`;
-        await pool.query(
-          `INSERT INTO item_master (sku, barcode, friendly_name, status,
-             category_code, year_code, collection_code, department_code, color_code,
-             material, hs_code, description, category, created_by)
-           VALUES ($1, $2, $3, 'PENDING_IMAGE',
-             'SKU', 'A', 'IMP', '1', 'n/a',
-             'Unknown', '9505100090', 'Auto-created from SKU scan', $4, 'system')
-           ON CONFLICT (sku) DO NOTHING`,
-          [cleanSku, eanForSku, realName, department || null]
-        );
-        await pool.query(
-          `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING`,
-          [cleanSku]
-        );
-        const newSkuRow = await pool.query(
-          `SELECT sku, friendly_name, barcode, status,
-                  color_code AS color, material, vendor_item_number
-           FROM item_master WHERE TRIM(UPPER(sku)) = $1`,
-          [cleanSku]
-        );
-        if (newSkuRow.rows.length > 0) {
-          console.log(`[SKU-LOOKUP] Auto-created ${cleanSku} from SKU scan (ean: ${eanForSku})`);
-          return res.json({ ...newSkuRow.rows[0], source: 'sku_lookup' });
-        }
-      } catch (skuErr) {
-        console.error('[SKU-LOOKUP] Auto-create failed:', skuErr.message);
-      }
-    }
-
-    return res.status(404).json({ error: 'Item not found', barcode });
-  } catch (err) {
-    console.error('Error looking up barcode:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// PUBLIC diagnostic (read-only, no auth): opening_inventory price coverage —
-// each row's saved purchase_price/mrp vs what the RMB price registry holds
-// for that SKU. Used to verify why a row shows 0/0.
-// One-shot data repair (2026-09-30): the Polyresin Bear (JWXSSBC) items were
-// created with costs borrowed from the Camellia Bear (JW22 / JWVSSBC) family.
-// They are different products with different barcodes and different prices.
-// Source of truth: item_prices.json + Item Master-Live-V2.xlsx.
-app.post('/api/admin/repair-jwxssbc', async (req, res) => {
-  if (String(req.query.key || '') !== 'sahi-repair-7f21c9') {
-    return res.status(403).json({ error: 'forbidden' });
-  }
-  const fixes = [
-    { sku: 'JWXSSBC301T', name: 'Sahi Polyresin Bear Maroon Drop Earrings', cost: 49.00, rsp: 245, barcode: '6941181218126' },
-    { sku: 'JWXSSBC401-1', name: 'Sahi Polyresin Bear Maroon Pendant Necklace', cost: 45.95, rsp: 230, barcode: '6941181218102' },
-    { sku: 'JWXSSBC401-3', name: 'Sahi Polyresin Bear Maroon Pendant Necklace', cost: 45.95, rsp: 230, barcode: '6941181218072' },
-    { sku: 'JWXSSBC401-4', name: 'Sahi Polyresin Bear Maroon Pendant Necklace', cost: 45.95, rsp: 230, barcode: '6941181218089' },
-    { sku: 'JWXSSBC401-8', name: 'Sahi Polyresin Bear Maroon Pendant Necklace', cost: 45.95, rsp: 230, barcode: '6941181218096' }
-  ];
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const before = [], after = [];
-    for (const f of fixes) {
-      const b = await client.query('SELECT sku, friendly_name, std_cost_rmb, barcode FROM item_master WHERE UPPER(sku) = UPPER($1)', [f.sku]);
-      before.push(b.rows[0] || { sku: f.sku, missing: true });
-      await client.query(
-        `UPDATE item_master SET friendly_name = $2, std_cost_rmb = $3, std_cost_currency = 'CNY', barcode = COALESCE(NULLIF(barcode, ''), $4) WHERE UPPER(sku) = UPPER($1)`,
-        [f.sku, f.name, f.cost, f.barcode]);
-      const oi = await client.query(
-        `UPDATE opening_inventory SET purchase_price = $2, mrp = COALESCE(NULLIF(mrp, 0), $3) WHERE UPPER(sku) = UPPER($1)`,
-        [f.sku, f.cost, f.rsp]);
-      const a = await client.query('SELECT sku, friendly_name, std_cost_rmb, std_cost_currency, barcode FROM item_master WHERE UPPER(sku) = UPPER($1)', [f.sku]);
-      after.push(Object.assign({}, a.rows[0], { oi_rows_updated: oi.rowCount }));
-    }
-    await client.query('COMMIT');
-    res.json({ ok: true, before: before, after: after });
-  } catch (e) {
-    await client.query('ROLLBACK');
-    res.status(500).json({ error: e.message });
-  } finally {
-    client.release();
-  }
-});
-
-app.get('/api/diag/oi-prices', async (req, res) => {
-  try {
-    const rows = await pool.query(
-      `SELECT sku, purchase_price, mrp, qty FROM opening_inventory ORDER BY created_at DESC`
-    );
-    const out = rows.rows.map(r => {
-      const pr = lookupItemPrices(r.sku);
-      return {
-        sku: String(r.sku || '').trim().toUpperCase(),
-        purchase_price: r.purchase_price,
-        mrp: r.mrp,
-        qty: r.qty,
-        registry: pr ? { cost_rmb: pr.cost_rmb, rsp_rmb: pr.rsp_rmb } : null
-      };
-    });
-    res.json(out);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// PUBLIC diagnostic (read-only, no auth): explains why a scan of :code would
-// resolve or fail — registry state, item_master state, PENDING unmatched rows.
-// Reveals nothing sensitive: only data for a code the caller already knows.
-app.get('/api/diag/barcode/:code', async (req, res) => {
-  try {
-    const code = String(req.params.code || '').trim();
-    const regB2S = (eanRegistry.barcode_to_sku || {});
-    const regS2B = (eanRegistry.sku_to_barcodes || {});
-    const skuFromB2S = regB2S[code] || null;
-    const out = {
-      code,
-      registry: {
-        barcode_count: Object.keys(regB2S).length,
-        sku_count: Object.keys(regS2B).length,
-        in_barcode_to_sku: !!skuFromB2S,
-        sku: skuFromB2S,
-        eans_for_sku: skuFromB2S ? (regS2B[skuFromB2S] || []) : []
-      }
-    };
-    const byBc = await pool.query(
-      `SELECT sku, friendly_name, barcode, status, std_cost_rmb, mrp_rmb FROM item_master WHERE TRIM(barcode::text) = $1 LIMIT 1`, [code]);
-    out.item_by_barcode = byBc.rows[0] || null;
-    const skuForMaster = skuFromB2S || code.toUpperCase();
-    const bySku = await pool.query(
-      `SELECT sku, friendly_name, barcode, status, std_cost_rmb, mrp_rmb FROM item_master WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`, [skuForMaster]);
-    out.item_by_sku = bySku.rows[0] || null;
-    const pend = await pool.query(
-      `SELECT id, barcode, qty, org_id, status, matched_sku, created_at FROM unmatched_barcodes
-        WHERE TRIM(barcode::text) = $1 ORDER BY id DESC LIMIT 5`, [code]);
-    out.unmatched_rows = pend.rows;
-    const pendTotal = await pool.query(
-      `SELECT COUNT(*)::int AS n FROM unmatched_barcodes WHERE status = 'PENDING'`);
-    out.pending_total = pendTotal.rows[0].n;
-    const recentPend = await pool.query(
-      `SELECT id, barcode, qty, org_id, status, created_at FROM unmatched_barcodes
-        WHERE status = 'PENDING' ORDER BY created_at DESC LIMIT 15`);
-    out.recent_pending = recentPend.rows;
-    const skuTextBc = await pool.query(
-      `SELECT COUNT(*)::int AS n FROM opening_inventory WHERE barcode ~ '[A-Za-z]'`);
-    out.opening_inventory_rows_with_sku_text_barcode = skuTextBc.rows[0].n;
-    const prSku = skuFromB2S || (out.item_by_barcode && out.item_by_barcode.sku) || code.toUpperCase();
-    out.price_registry = {
-      exact_count: Object.keys(itemPriceRegistry.sku_prices || {}).length,
-      core_count: Object.keys(itemPriceRegistry.core_prices || {}).length,
-      lookup_for: prSku,
-      hit: lookupItemPrices(prSku)
-    };
-    const oiRows = await pool.query(
-      `SELECT sku, purchase_price, mrp, qty FROM opening_inventory
-        WHERE TRIM(UPPER(sku)) = $1 ORDER BY id DESC LIMIT 3`, [prSku]);
-    out.opening_inventory_prices = oiRows.rows;
-    const oiStats = await pool.query(
-      `SELECT COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE purchase_price IS NOT NULL AND purchase_price > 0) AS with_cost,
-              COUNT(*) FILTER (WHERE mrp IS NOT NULL AND mrp > 0) AS with_mrp
-       FROM opening_inventory`);
-    out.oi_price_stats = oiStats.rows[0];
-    // Optional transactional insert test: executes the exact EAN-tier auto-create
-    // INSERT (with ON CONFLICT) and rolls back, so nothing persists. Confirms
-    // whether the unique index on item_master.sku exists / insert would succeed.
-    if (req.query.test_insert === '1' && skuFromB2S) {
-      const client = await pool.connect();
-      try {
-        const department = deriveCategory(skuFromB2S);
-        await client.query('BEGIN');
-        try {
-          await client.query(
-            `INSERT INTO item_master (sku, barcode, friendly_name, status,
-               category_code, year_code, collection_code, department_code, color_code,
-               material, hs_code, description, category, created_by)
-             VALUES ($1, $2, $3, 'PENDING_IMAGE',
-               'EAN', 'A', 'IMP', '1', 'n/a',
-               'Unknown', '9505100090', 'Diag insert test', $4, 'system')
-             ON CONFLICT (sku) DO NOTHING`,
-            [skuFromB2S, code, `${department || 'ITEM'} ${skuFromB2S}`, department || null]
-          );
-          await client.query('ROLLBACK');
-          out.insert_test = { ok: true };
-        } catch (insErr) {
-          await client.query('ROLLBACK');
-          out.insert_test = { ok: false, error: insErr.message };
-        }
-      } finally {
-        client.release();
-      }
-    }
-    res.json(out);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/items/bulk — bulk create items from Excel
-app.post('/api/items/bulk', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { items } = req.body;
-  if (!items || !Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: 'No items provided' });
-  }
-
-  let imported = 0;
-  let skipped = 0;
-  let errors = 0;
-  const details = [];
-
-  for (const item of items) {
-    try {
-      // Map department_code by category: 1=Bracelet, 2=Brooch, 3=Earring, 4=Necklace, 5=Ring, 6=Charms
-      const catLower = (item.category || '').toLowerCase();
-      let deptCode = '1';
-      if (catLower.includes('brooch') || catLower.includes('broock')) deptCode = '2';
-      else if (catLower.includes('earring') || catLower.includes('earing')) deptCode = '3';
-      else if (catLower.includes('necklace') || catLower.includes('neclace')) deptCode = '4';
-      else if (catLower.includes('ring')) deptCode = '5';
-      else if (catLower.includes('charm')) deptCode = '6';
-
-      // Use Excel collection as collection_code (LT, IG, CB, etc.)
-      const collectionCode = (item.collection || 'IMP').substring(0, 10);
-
-      const existing = await pool.query('SELECT sku, barcode, balance_qty, original_qty, status FROM item_master WHERE sku = $1', [item.sku]);
-      if (existing.rows.length > 0) {
-        // SKU exists - UPSERT smart defaults; Excel barcode is source of truth
-        // (keeps existing barcode only when the Excel row has none)
-        const newBarcode = item.barcode || existing.rows[0].barcode || null;
-        await pool.query(
-          `UPDATE item_master SET
-             category_code = $1,
-             collection_code = $2,
-             department_code = $3,
-             color_code = 'n/a',
-             collection = COALESCE(NULLIF($4, ''), collection),
-             category = COALESCE(NULLIF($5, ''), category),
-             original_qty = COALESCE(NULLIF($6::integer, 0), original_qty),
-             balance_qty = COALESCE(NULLIF($7::integer, 0), balance_qty),
-             barcode = $8
-           WHERE sku = $9`,
-          [
-            'JW',
-            collectionCode,
-            deptCode,
-            item.collection || '',
-            item.category || '',
-            item.original_qty || item.qty || 0,
-            item.balance || item.qty || 0,
-            newBarcode,
-            item.sku
-          ]
-        );
-        imported++;
-        details.push({ sku: item.sku, status: 'updated', reason: 'Updated from Excel' });
-        continue;
-      }
-
-      await pool.query(
-        `INSERT INTO item_master (sku, barcode, friendly_name,
-           category_code, year_code, collection_code, department_code, color_code,
-           material, hs_code, description,
-           collection, category, original_qty, balance_qty, status, created_by)
-         VALUES ($1, $2, $3, 'JW', 'A', $4, $5, 'n/a',
-           'Unknown', '9505100090', 'Bulk imported from Excel',
-           $6, $7, $8, $9, $10, $11)
-         ON CONFLICT (sku) DO NOTHING`,
-        [
-          item.sku,
-          item.barcode || null,
-          item.friendly_name || item.sku,
-          collectionCode,
-          deptCode,
-          item.collection || null,
-          item.category || null,
-          item.original_qty || item.qty || 0,
-          item.balance || item.qty || 0,
-          item.status || 'PENDING_IMAGE',
-          req.user ? req.user.email : 'system'
-        ]
-      );
-
-      // Also create an inventory row so the item shows up in stock views
-      await pool.query(
-        `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING`,
-        [item.sku, item.balance || item.qty || 0]
-      );
-
-      imported++;
-      details.push({ sku: item.sku, status: 'created' });
-    } catch (err) {
-      errors++;
-      details.push({ sku: item.sku, status: 'error', error: err.message });
-    }
-  }
-
-  logActivity(req.user, 'BULK_ITEM_IMPORT', null, { imported, skipped, errors, total: items.length });
-
-  res.json({ success: true, imported, skipped, errors, details });
-});
-
-// GET /api/opening-inventory — list all saved opening inventory entries
-app.get('/api/opening-inventory', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT oi.*, im.friendly_name, im.color, im.category
-      FROM opening_inventory oi
-      LEFT JOIN item_master im ON oi.sku = im.sku
-      ORDER BY oi.created_at DESC
-    `);
-    // Enrich: derive department (EARRING/NECKLACE/HANDBAG/...) for rows where
-    // item_master has no category — covers SKUs the backfill rules can infer
-    const rows = result.rows.map(r => ({
-      ...r,
-      department: (r.category && r.category.trim()) ? r.category.trim() : deriveCategory(r.sku)
-    }));
-    res.json(rows);
-  } catch (err) {
-    console.error('Error fetching opening inventory:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// PATCH /api/opening-inventory/:id — amend a saved row (inline edit from the
-// saved table). Only the fields present in the body are updated. Qty is an
-// absolute set (amend), not an add — scanning more still goes through POST.
-app.patch('/api/opening-inventory/:id', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const allowed = ['qty', 'purchase_price', 'mrp', 'color', 'barcode'];
-  const sets = [];
-  const params = [];
-  for (const f of allowed) {
-    if (!(f in req.body)) continue;
-    let v = req.body[f];
-    if (f === 'qty') {
-      v = parseInt(v, 10);
-      if (isNaN(v) || v < 0) return res.status(400).json({ error: 'qty must be a non-negative integer' });
-    } else if (f === 'purchase_price' || f === 'mrp') {
-      if (v === '' || v === null) { v = null; }
-      else {
-        v = parseFloat(v);
-        if (isNaN(v) || v < 0) return res.status(400).json({ error: f + ' must be a non-negative number' });
-      }
-    } else {
-      v = (v === undefined || v === null || String(v).trim() === '') ? null : String(v).trim();
-    }
-    params.push(v);
-    sets.push(`${f} = $${params.length}`);
-  }
-  if (sets.length === 0) return res.status(400).json({ error: 'Nothing to update' });
-  try {
-    params.push(req.params.id);
-    const result = await pool.query(
-      `UPDATE opening_inventory SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
-      params
-    );
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Row not found' });
-    // A CP/SP set through the portal becomes the PERMANENT registry price for
-    // this SKU (DB table — survives redeploys). It feeds future scans, the
-    // Sync button, and the boot reconcile. No git push / token ever needed.
-    const updatedRow = result.rows[0];
-    if (updatedRow && updatedRow.sku && ('purchase_price' in req.body || 'mrp' in req.body)) {
-      await upsertPriceRegistry(
-        updatedRow.sku,
-        'purchase_price' in req.body ? req.body.purchase_price : null,
-        'mrp' in req.body ? req.body.mrp : null,
-        'portal-edit'
-      );
-    }
-    res.json(result.rows[0]);
-  } catch (err) {
-    console.error('Error amending opening inventory row:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// DELETE /api/opening-inventory/:id — remove a wrong/duplicate saved row
-app.delete('/api/opening-inventory/:id', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const result = await pool.query(
-      `DELETE FROM opening_inventory WHERE id = $1 RETURNING id, sku`,
-      [req.params.id]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Row not found' });
-    res.json({ deleted: result.rows[0] });
-  } catch (err) {
-    console.error('Error deleting opening inventory row:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/opening-inventory — save a batch of scanned items as opening stock
-app.post('/api/opening-inventory', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { items, org_id } = req.body;
-  if (!items || !Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: 'No items provided' });
-  }
-  const targetOrg = org_id || 1;
-  const createdBy = req.user ? req.user.email : 'system';
-
-  try {
-    let saved = 0;
-    let totalQty = 0;
-
-    for (const item of items) {
-      // Canonical barcode (SOP: barcode column is always the EAN, never the SKU text).
-      // Priority: EAN registry primary → item_master.barcode → client value (unless
-      // the client value is the SKU text itself, in which case drop it).
-      const skuUp = String(item.sku || '').trim().toUpperCase();
-      let barcode = item.barcode ? String(item.barcode).trim() : null;
-      const regEan = ((eanRegistry.sku_to_barcodes || {})[skuUp] || [])[0] || null;
-      if (regEan) {
-        barcode = regEan;
-      } else if (!barcode || barcode.toUpperCase() === skuUp) {
-        const im = await pool.query(
-          `SELECT barcode FROM item_master WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`,
-          [skuUp]
-        );
-        barcode = (im.rows.length > 0 && im.rows[0].barcode)
-          ? im.rows[0].barcode.toString().trim()
-          : null;
-      }
-
-      // Purchase price + MRP (retail price) — optional per-item fields from the
-      // scan session. Blank/invalid → null so existing saved prices are kept.
-      const toPrice = (v) => {
-        if (v === undefined || v === null || String(v).trim() === '') return null;
-        const n = parseFloat(v);
-        return isNaN(n) || n < 0 ? null : n;
-      };
-      const purchasePrice = toPrice(item.purchase_price);
-      const mrp = toPrice(item.mrp);
-      // Price fallbacks so a blank input still saves real prices:
-      //   purchase = client input → item_prices.json cost_rmb → item_master.std_cost_rmb
-      //   mrp      = client input → item_prices.json rsp_rmb
-      const priceReg = lookupItemPrices(skuUp);
-      let effectivePurchase = purchasePrice;
-      if (effectivePurchase === null && priceReg && priceReg.cost_rmb != null) {
-        effectivePurchase = priceReg.cost_rmb;
-      }
-      if (effectivePurchase === null) {
-        try {
-          const imP = await pool.query(
-            `SELECT std_cost_rmb FROM item_master
-              WHERE TRIM(UPPER(sku)) = $1 AND std_cost_rmb IS NOT NULL AND std_cost_rmb > 0
-              LIMIT 1`,
-            [skuUp]
-          );
-          if (imP.rows.length > 0) effectivePurchase = parseFloat(imP.rows[0].std_cost_rmb);
-        } catch (e) { /* non-fatal */ }
-      }
-      let effectiveMrp = mrp;
-      if (effectiveMrp === null && priceReg && priceReg.rsp_rmb != null) {
-        effectiveMrp = priceReg.rsp_rmb;
-      }
-
-      const existing = await pool.query(
-        'SELECT id, qty FROM opening_inventory WHERE sku = $1 AND org_id = $2',
-        [item.sku, targetOrg]
-      );
-
-      if (existing.rows.length > 0) {
-        // ADD semantics: opening inventory accumulates across batches —
-        // user counts in multiple sittings, each batch adds to what was saved.
-        // Prices fill-if-empty: a blank input never wipes a saved price.
-        await pool.query(
-          'UPDATE opening_inventory SET qty = qty + $1, barcode = COALESCE($2, barcode), friendly_name = COALESCE($3, friendly_name), color = COALESCE($4, color), purchase_price = COALESCE(NULLIF(purchase_price, 0), $7, purchase_price), mrp = COALESCE(NULLIF(mrp, 0), $8, mrp), created_by = $5, created_at = NOW() WHERE id = $6',
-          [item.qty, barcode, item.friendly_name || null, item.color || null, createdBy, existing.rows[0].id, effectivePurchase, effectiveMrp]
-        );
-      } else {
-        await pool.query(
-          `INSERT INTO opening_inventory (sku, barcode, friendly_name, color, qty, org_id, created_by, purchase_price, mrp)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, 0), COALESCE($9, 0))`,
-          [item.sku, barcode, item.friendly_name || null, item.color || null, item.qty, targetOrg, createdBy, effectivePurchase, effectiveMrp]
-        );
-      }
-      saved++;
-      totalQty += item.qty;
-      // Manually typed CP/SP from the scan session become the permanent
-      // registry price for the SKU (DB-backed, survives redeploys).
-      if (purchasePrice !== null || mrp !== null) {
-        await upsertPriceRegistry(item.sku, purchasePrice, mrp, 'scan-input');
-      }
-    }
-
-    logActivity(req.user, 'OPENING_INVENTORY_SAVE', null, { saved, totalQty, org_id: targetOrg });
-
-    // Price self-heal inline (replaces the old 10-minute polling timer): a
-    // just-saved batch gets registry / item-master prices immediately, and the
-    // database is NOT pinged on a timer in between. Fire-and-forget so the scan
-    // response is never delayed; errors are logged, never fatal.
-    reconcileOpeningInventoryPrices().catch((e) =>
-      console.error('[PRICE-REGISTRY] post-save reconcile error:', e.message));
-
-    res.json({ success: true, saved, total_qty: totalQty });
-  } catch (err) {
-    console.error('Error saving opening inventory:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// GET /api/opening-inventory/summary — summary by org
-app.get('/api/opening-inventory/summary', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT org_id, COUNT(*) as item_count, SUM(qty) as total_qty
-      FROM opening_inventory
-      GROUP BY org_id
-      ORDER BY org_id
-    `);
-    res.json(result.rows);
-  } catch (err) {
-    console.error('Error fetching opening inventory summary:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// SALES — sell from opening stock. Scan barcode / type SKU → record sale →
-// stock auto-deducted from opening_inventory. Cost snapshot per sale for
-// margin tracking. Invoice PDF per sale. Survives redeploys (Postgres).
-// ─────────────────────────────────────────────────────────────────────────────
-
-function roundTo5(x) { return Math.round((parseFloat(x) || 0) / 5) * 5; }
-
-// GET /api/sales/lookup?q=<barcode-or-sku> — resolve an item for the sales page.
-// Resolution order: opening_inventory.barcode → EAN registry → SKU in
-// opening_inventory → SKU in item_master. Returns available qty (sum of OI
-// rows), cost snapshot and default sell price (mrp, else cost×5 rounded to 5).
-app.get('/api/sales/lookup', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const q = String(req.query.q || '').trim();
-  if (!q) return res.status(400).json({ error: 'Provide ?q=barcode-or-sku' });
-  try {
-    let sku = null;
-    let r = await pool.query(`SELECT sku FROM opening_inventory WHERE barcode = $1 LIMIT 1`, [q]);
-    if (r.rows.length) sku = r.rows[0].sku;
-    if (!sku) sku = (eanRegistry.barcode_to_sku || {})[q] || null;
-    if (!sku) {
-      r = await pool.query(`SELECT sku FROM opening_inventory WHERE UPPER(sku) = UPPER($1) LIMIT 1`, [q]);
-      if (r.rows.length) sku = r.rows[0].sku;
-    }
-    if (!sku) {
-      r = await pool.query(`SELECT sku FROM item_master WHERE UPPER(sku) = UPPER($1) LIMIT 1`, [q]);
-      if (r.rows.length) sku = r.rows[0].sku;
-    }
-    if (!sku) {
-      // fuzzy fallback: $ -> S, separators ignored (e.g. typed "JWX$SBC401/1")
-      const all = await pool.query(`SELECT sku FROM item_master`);
-      const key = normSkuKey(q);
-      const hit = all.rows.find(row => normSkuKey(row.sku) === key);
-      if (hit) sku = hit.sku;
-    }
-    if (!sku) return res.status(404).json({ error: `Not found: ${q}` });
-
-    r = await pool.query(
-      `SELECT COALESCE(SUM(qty),0) AS available,
-              MAX(NULLIF(purchase_price,0)) AS cost,
-              MAX(NULLIF(mrp,0)) AS mrp,
-              MAX(barcode) AS barcode
-       FROM opening_inventory WHERE sku = $1`, [sku]);
-    let available = parseInt(r.rows[0].available, 10) || 0;
-    let cost = parseFloat(r.rows[0].cost) || 0;
-    const mrp = parseFloat(r.rows[0].mrp) || 0;
-    const barcode = r.rows[0].barcode || null;
-
-    const meta = await pool.query(
-      `SELECT friendly_name, color, std_cost_rmb FROM item_master WHERE sku = $1`, [sku]);
-    const friendly_name = meta.rows.length ? meta.rows[0].friendly_name : null;
-    const color = meta.rows.length ? meta.rows[0].color : null;
-    if (!cost && meta.rows.length) cost = parseFloat(meta.rows[0].std_cost_rmb) || 0;
-
-    res.json({
-      sku, barcode, friendly_name, color,
-      available, cost,
-      mrp: mrp || roundTo5(cost * 5),
-      default_price: mrp > 0 ? mrp : roundTo5(cost * 5)
-    });
-  } catch (err) {
-    console.error('Error in sales lookup:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// GET /api/sales — recent sales + totals. Optional filters: customer, from, to (YYYY-MM-DD).
-app.get('/api/sales', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const params = [];
-    let where = '';
-    if (req.query.customer) {
-      params.push('%' + req.query.customer + '%');
-      where += (where ? ' AND ' : ' WHERE ') + `customer ILIKE $${params.length}`;
-    }
-    if (req.query.from) {
-      params.push(req.query.from);
-      where += (where ? ' AND ' : ' WHERE ') + `created_at::date >= $${params.length}::date`;
-    }
-    if (req.query.to) {
-      params.push(req.query.to);
-      where += (where ? ' AND ' : ' WHERE ') + `created_at::date <= $${params.length}::date`;
-    }
-    const rows = await pool.query(
-      `SELECT * FROM sales ${where} ORDER BY created_at DESC LIMIT 500`, params);
-    const totals = await pool.query(
-      `SELECT COUNT(*)::int AS n, COALESCE(SUM(qty),0)::int AS units,
-              COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(margin),0) AS margin
-       FROM sales ${where}`, params);
-    res.json({ sales: rows.rows, totals: totals.rows[0] });
-  } catch (err) {
-    console.error('Error fetching sales:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/sales — record a sale and deduct opening stock (oldest rows first).
-// Body: { sku, qty, unit_price, customer?, currency? }
-app.post('/api/sales', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { sku, qty, unit_price, customer, currency } = req.body || {};
-  const q = parseInt(qty, 10);
-  const price = parseFloat(unit_price);
-  if (!sku || !q || q <= 0 || !price || price <= 0) {
-    return res.status(400).json({ error: 'sku, qty (>0) and unit_price (>0) are required' });
-  }
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const oi = await client.query(
-      `SELECT id, qty, purchase_price, barcode FROM opening_inventory
-       WHERE sku = $1 AND qty > 0 ORDER BY created_at ASC FOR UPDATE`, [sku]);
-    const available = oi.rows.reduce((s, r) => s + r.qty, 0);
-    if (available < q) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ error: `Insufficient stock for ${sku}: only ${available} available` });
-    }
-    // Cost snapshot: first non-zero OI purchase price, else item_master std cost
-    let cost = 0;
-    for (const row of oi.rows) {
-      const p = parseFloat(row.purchase_price) || 0;
-      if (p > 0) { cost = p; break; }
-    }
-    let friendly_name = null;
-    if (!cost || !friendly_name) {
-      const meta = await client.query(
-        `SELECT friendly_name, std_cost_rmb FROM item_master WHERE sku = $1`, [sku]);
-      if (meta.rows.length) {
-        if (!friendly_name) friendly_name = meta.rows[0].friendly_name;
-        if (!cost) cost = parseFloat(meta.rows[0].std_cost_rmb) || 0;
-      }
-    }
-    const total = Math.round(q * price * 100) / 100;
-    const margin = Math.round((total - q * cost) * 100) / 100;
-    const ins = await client.query(
-      `INSERT INTO sales (sku, barcode, friendly_name, qty, unit_price, cost_price, total, margin, customer, currency, org_id, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-      [sku, (oi.rows[0] && oi.rows[0].barcode) || null, friendly_name, q, price, cost, total, margin,
-       (customer || '').trim() || null, currency || 'CAD', 1, req.user.email]);
-    const saleId = ins.rows[0].id;
-    const invoiceNo = 'SL-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + saleId;
-    const upd = await client.query(
-      `UPDATE sales SET invoice_no = $1 WHERE id = $2 RETURNING *`, [invoiceNo, saleId]);
-    // Deduct stock oldest-first across OI rows
-    let remaining = q;
-    for (const row of oi.rows) {
-      if (remaining <= 0) break;
-      const take = Math.min(row.qty, remaining);
-      await client.query(`UPDATE opening_inventory SET qty = qty - $1 WHERE id = $2`, [take, row.id]);
-      remaining -= take;
-    }
-    await client.query('COMMIT');
-    logActivity(req.user, 'SALE_RECORDED', null, { sku, qty: q, total, invoice_no: invoiceNo, customer: customer || null });
-    res.json(upd.rows[0]);
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) { /* noop */ }
-    console.error('Error recording sale:', err);
-    res.status(500).json({ error: err.message });
-  } finally {
-    client.release();
-  }
-});
-
-// DELETE /api/sales/:id — void a sale: restocks qty into opening_inventory
-// (first existing row for the SKU, or a new row if none left) and deletes it.
-app.delete('/api/sales/:id', requireAuthApi(['ADMIN']), async (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const s = await client.query(`SELECT * FROM sales WHERE id = $1 FOR UPDATE`, [id]);
-    if (!s.rows.length) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Sale not found' });
-    }
-    const sale = s.rows[0];
-    const oi = await client.query(
-      `SELECT id FROM opening_inventory WHERE sku = $1 ORDER BY created_at ASC LIMIT 1`, [sale.sku]);
-    if (oi.rows.length) {
-      await client.query(`UPDATE opening_inventory SET qty = qty + $1 WHERE id = $2`, [sale.qty, oi.rows[0].id]);
-    } else {
-      await client.query(
-        `INSERT INTO opening_inventory (sku, barcode, friendly_name, qty, org_id, created_by, purchase_price, mrp)
-         VALUES ($1,$2,$3,$4,1,$5,$6,$7)`,
-        [sale.sku, sale.barcode, sale.friendly_name, sale.qty, req.user.email, sale.cost_price,
-         sale.cost_price > 0 ? roundTo5(sale.cost_price * 5) : 0]);
-    }
-    await client.query(`DELETE FROM sales WHERE id = $1`, [id]);
-    await client.query('COMMIT');
-    logActivity(req.user, 'SALE_VOIDED', null, { id, sku: sale.sku, qty: sale.qty });
-    res.json({ success: true });
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) { /* noop */ }
-    console.error('Error voiding sale:', err);
-    res.status(500).json({ error: err.message });
-  } finally {
-    client.release();
-  }
-});
-
-// GET /api/sales/:id/pdf — customer-facing invoice PDF (no cost / margin shown).
-app.get('/api/sales/:id/pdf', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const r = await pool.query(`SELECT * FROM sales WHERE id = $1`, [parseInt(req.params.id, 10)]);
-    if (!r.rows.length) return res.status(404).json({ error: 'Sale not found' });
-    const buf = await generateSaleInvoicePDF(r.rows[0]);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="SAHI_Invoice_${r.rows[0].invoice_no || r.rows[0].id}.pdf"`);
-    res.send(buf);
-  } catch (err) {
-    console.error('Error generating sale invoice PDF:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// GET /api/invoice/:orderId/shopify-csv — Shopify PRODUCTS CSV from a created
-// customer invoice. One row per invoice line (Handle = SKU-based so re-uploading
-// the same SKU updates the existing Shopify listing). Price = invoice unit price
-// x ?factor= (default 1) so non-CAD invoices can be converted to store price.
-// Image Src auto-filled when a portal image exists for the SKU.
-// GET /api/invoice/:orderId/json — re-fetch one issued invoice in the same
-// shape the invoice page's PDF generator uses (reprint button).
-app.get('/api/invoice/:orderId/json', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const orderId = req.params.orderId;
-    const head = await pool.query(
-      `SELECT co.order_id, co.po_reference, b.name AS buyer_name,
-              co.order_currency AS currency,
-              COALESCE(SUM(co.total_local), 0)::float AS grand_total_local
-         FROM customer_orders co
-         LEFT JOIN buyers b ON b.code = co.buyer_code
-        WHERE co.order_id = $1
-        GROUP BY co.order_id, co.po_reference, b.name, co.order_currency`, [orderId]);
-    if (head.rows.length === 0) return res.status(404).json({ error: 'Invoice not found: ' + orderId });
-    const lines = await pool.query(
-      `SELECT sku, item_name, qty::int AS qty, markup_percent::float AS markup_percent,
-              unit_price_local::float AS unit_price_local, total_local::float AS total_local
-         FROM customer_orders WHERE order_id = $1 ORDER BY id`, [orderId]);
-    res.json({ success: true, ...head.rows[0], lines: lines.rows });
-  } catch (err) {
-    console.error('Error fetching invoice:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// GET /api/invoice/:orderId/shopify-csv — Shopify product CSV for an invoice
-app.get('/api/invoice/:orderId/shopify-csv', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const orderId = req.params.orderId;
-    const factor = parseFloat(req.query.factor) > 0 ? parseFloat(req.query.factor) : 1;
-    const rows = await pool.query(`
-      SELECT co.sku, co.item_name, co.qty, co.unit_price_local, co.order_currency,
-             im.description, im.material, im.color, im.vendor_item_number, im.category
-      FROM customer_orders co
-      LEFT JOIN item_master im ON co.sku = im.sku
-      WHERE co.order_id = $1
-      ORDER BY co.sku`, [orderId]);
-    if (rows.rows.length === 0) return res.status(404).json({ error: 'Invoice not found: ' + orderId });
-
-    const imgDir = path.join(__dirname, 'public', 'images');
-    const csvEscape = (v) => {
-      const s = String(v === null || v === undefined ? '' : v);
-      return '"' + s.replace(/"/g, '""') + '"';
-    };
-    const handle = (sku) => sku.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    const header = [
-      'Handle', 'Title', 'Body (HTML)', 'Vendor', 'Product Category', 'Type', 'Tags', 'Published',
-      'Option1 Name', 'Option1 Value', 'Variant SKU', 'Variant Inventory Tracker',
-      'Variant Inventory Qty', 'Variant Inventory Policy', 'Variant Fulfillment Service',
-      'Variant Price', 'Variant Compare At Price', 'Variant Requires Shipping', 'Variant Taxable',
-      'Image Src', 'Image Position', 'Image Alt Text'
-    ];
-    const lines = [header.map(csvEscape).join(',')];
-    for (const r of rows.rows) {
-      const h = handle(r.sku);
-      const bodyHtml = [
-        r.description || r.item_name || '',
-        r.material ? 'Material: ' + r.material : '',
-        r.color ? 'Color: ' + r.color : ''
-      ].filter(Boolean).join('<br>');
-      const price = (parseFloat(r.unit_price_local) || 0) * factor;
-      const base = ((r.vendor_item_number || r.sku) + '').replace(/[^a-zA-Z0-9._-]/g, '_');
-      let imageSrc = '';
-      try {
-        if (fs.existsSync(path.join(imgDir, base + '.jpg'))) {
-          imageSrc = 'https://sahi-mcp.onrender.com/images/' + encodeURIComponent(base) + '.jpg';
-        }
-      } catch (e) { /* no image */ }
-      const type = (r.category && r.category.trim()) ? r.category.trim() : deriveCategory(r.sku);
-      lines.push([
-        h, r.item_name || r.sku, bodyHtml, 'SAHI LONDON', '', type, type, 'TRUE',
-        'Title', 'Default Title', r.sku, 'shopify',
-        parseInt(r.qty, 10) || 0, 'deny', 'manual',
-        price.toFixed(2), '', 'TRUE', 'TRUE',
-        imageSrc, imageSrc ? '1' : '', imageSrc ? (r.item_name || r.sku) : ''
-      ].map(csvEscape).join(','));
-    }
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="shopify_products_${orderId}.csv"`);
-    res.send('\ufeff' + lines.join('\r\n'));
-  } catch (err) {
-    console.error('Error generating Shopify CSV:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Compact A4 invoice PDF for a single sale — customer-facing: SKU, description,
-// qty, unit price, total. Cost/margin deliberately excluded.
-function generateSaleInvoicePDF(sale) {
-  return new Promise((resolve, reject) => {
-    try {
-      const doc = new PDFDocument({ margin: 40, size: 'A4' });
-      const chunks = [];
-      doc.on('data', c => chunks.push(c));
-      doc.on('end', () => resolve(Buffer.concat(chunks)));
-      doc.on('error', reject);
-      const SKY_BLUE = '#87CEEB', BLACK = '#111111', GREY = '#666666', LIGHT_GREY = '#F2F2F2';
-      // Header
-      doc.rect(0, 0, 595, 100).fill(SKY_BLUE);
-      doc.fillColor(BLACK).fontSize(28).font('Helvetica-Bold').text('SAHI LONDON', 40, 18);
-      doc.fontSize(8.5).font('Helvetica')
-        .text('1231, Niagara On The Lake', 40, 48)
-        .text('Ontario L0S 1J0, Canada', 40, 61)
-        .text('HST #732146907', 40, 74);
-      doc.fontSize(9).font('Helvetica-Bold').fillColor(BLACK)
-        .text('INVOICE', 350, 22, { width: 205, align: 'right' });
-      doc.fontSize(16).font('Helvetica-Bold').fillColor(BLACK)
-        .text(`#${sale.invoice_no || sale.id}`, 350, 35, { width: 205, align: 'right' });
-      const d = sale.created_at ? new Date(sale.created_at) : new Date();
-      doc.fontSize(9).font('Helvetica-Bold').fillColor(BLACK)
-        .text('DATE', 350, 64, { width: 205, align: 'right' });
-      doc.fontSize(10).font('Helvetica')
-        .text(d.toLocaleDateString('en-CA', { year: 'numeric', month: 'long', day: 'numeric' }), 350, 78, { width: 205, align: 'right' });
-      // Bill to
-      doc.roundedRect(40, 112, 515, 56, 5).fill(LIGHT_GREY).stroke('#cccccc');
-      doc.fillColor(BLACK).fontSize(10).font('Helvetica-Bold').text('BILL TO', 52, 120);
-      doc.fontSize(10).font('Helvetica').fillColor(BLACK)
-        .text(sale.customer || 'Walk-in customer', 52, 136);
-      // Line items
-      let y = 200;
-      doc.fillColor(BLACK).fontSize(10).font('Helvetica-Bold');
-      doc.text('SKU', 40, y);
-      doc.text('DESCRIPTION', 190, y);
-      doc.text('QTY', 360, y, { width: 60, align: 'right' });
-      doc.text('UNIT', 430, y, { width: 60, align: 'right' });
-      doc.text('TOTAL', 495, y, { width: 60, align: 'right' });
-      doc.moveTo(40, y + 16).lineTo(555, y + 16).strokeColor('#cccccc').stroke();
-      y += 26;
-      doc.font('Helvetica').fillColor(BLACK);
-      doc.text(sale.sku, 40, y);
-      doc.text(sale.friendly_name || '', 190, y);
-      doc.text(String(sale.qty), 360, y, { width: 60, align: 'right' });
-      doc.text(parseFloat(sale.unit_price).toFixed(2), 430, y, { width: 60, align: 'right' });
-      doc.text(parseFloat(sale.total).toFixed(2), 495, y, { width: 60, align: 'right' });
-      y += 40;
-      doc.moveTo(40, y).lineTo(555, y).strokeColor('#cccccc').stroke();
-      y += 16;
-      doc.fontSize(12).font('Helvetica-Bold').fillColor(BLACK)
-        .text('TOTAL DUE', 380, y, { width: 100, align: 'right' });
-      doc.text(`${sale.currency || 'CAD'} $${parseFloat(sale.total).toFixed(2)}`, 485, y, { width: 70, align: 'right' });
-      y += 34;
-      doc.fontSize(8.5).font('Helvetica').fillColor(GREY)
-        .text('Thank you for your business.', 40, y);
-      doc.end();
-    } catch (e) {
-      reject(e);
-    }
-  });
-}
-
-// GET /api/unmatched-barcodes — list unmatched barcodes (default: pending only)
-app.get('/api/unmatched-barcodes', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const showAll = req.query.all === '1';
-    const result = await pool.query(
-      `SELECT * FROM unmatched_barcodes ${showAll ? '' : "WHERE status = 'PENDING'"} ORDER BY created_at DESC`
-    );
-    res.json(result.rows);
-  } catch (err) {
-    console.error('Error fetching unmatched barcodes:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/unmatched-barcodes — save a batch of unknown scanned barcodes
-app.post('/api/unmatched-barcodes', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { items, org_id } = req.body;
-  if (!items || !Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: 'No barcodes provided' });
-  }
-  const targetOrg = org_id || 1;
-  const createdBy = req.user ? req.user.email : 'system';
-  try {
-    let saved = 0;
-    for (const item of items) {
-      if (!item.barcode) continue;
-      const existing = await pool.query(
-        'SELECT id, qty FROM unmatched_barcodes WHERE barcode = $1 AND org_id = $2 AND status = $3',
-        [String(item.barcode).trim(), targetOrg, 'PENDING']
-      );
-      if (existing.rows.length > 0) {
-        await pool.query('UPDATE unmatched_barcodes SET qty = qty + $1 WHERE id = $2', [item.qty || 1, existing.rows[0].id]);
-      } else {
-        await pool.query(
-          `INSERT INTO unmatched_barcodes (barcode, qty, org_id, created_by) VALUES ($1, $2, $3, $4)`,
-          [String(item.barcode).trim(), item.qty || 1, targetOrg, createdBy]
-        );
-      }
-      saved++;
-    }
-    logActivity(req.user, 'UNMATCHED_BARCODE_SAVE', null, { saved, org_id: targetOrg });
-    res.json({ success: true, saved });
-  } catch (err) {
-    console.error('Error saving unmatched barcodes:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/unmatched-barcodes/:id/resolve — match an unmatched barcode to a SKU.
-// Updates item_master.barcode for that SKU and converts the row into opening stock.
-app.post('/api/unmatched-barcodes/:id/resolve', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { sku } = req.body;
-  if (!sku) return res.status(400).json({ error: 'SKU is required' });
-  try {
-    const row = await pool.query('SELECT * FROM unmatched_barcodes WHERE id = $1', [req.params.id]);
-    if (row.rows.length === 0) return res.status(404).json({ error: 'Unmatched barcode not found' });
-    const ub = row.rows[0];
-
-    const item = await pool.query('SELECT sku, friendly_name, color FROM item_master WHERE TRIM(sku) = $1', [String(sku).trim()]);
-    if (item.rows.length === 0) {
-      return res.status(404).json({ error: `SKU ${sku} not found in Item Master` });
-    }
-    const im = item.rows[0];
-
-    // 1. Attach the barcode to the item
-    await pool.query('UPDATE item_master SET barcode = $1 WHERE sku = $2', [ub.barcode, im.sku]);
-
-    // 2. Convert to opening inventory
-    const existing = await pool.query(
-      'SELECT id, qty FROM opening_inventory WHERE sku = $1 AND org_id = $2',
-      [im.sku, ub.org_id]
-    );
-    if (existing.rows.length > 0) {
-      await pool.query('UPDATE opening_inventory SET qty = qty + $1, barcode = $2 WHERE id = $3', [ub.qty, ub.barcode, existing.rows[0].id]);
-    } else {
-      await pool.query(
-        `INSERT INTO opening_inventory (sku, barcode, friendly_name, color, qty, org_id, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [im.sku, ub.barcode, im.friendly_name, im.color, ub.qty, ub.org_id, req.user ? req.user.email : 'system']
-      );
-    }
-    await fillOiPricesForSku(im.sku, ub.org_id);
-
-    // 3. Mark resolved
-    await pool.query(
-      `UPDATE unmatched_barcodes SET status = 'RESOLVED', matched_sku = $1, resolved_at = NOW() WHERE id = $2`,
-      [im.sku, ub.id]
-    );
-
-    logActivity(req.user, 'UNMATCHED_BARCODE_RESOLVE', im.sku, { barcode: ub.barcode, qty: ub.qty });
-    res.json({ success: true, sku: im.sku, barcode: ub.barcode, qty: ub.qty });
-  } catch (err) {
-    console.error('Error resolving unmatched barcode:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// DELETE /api/unmatched-barcodes/:id — discard an unmatched barcode (not stock)
-app.delete('/api/unmatched-barcodes/:id', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    await pool.query('DELETE FROM unmatched_barcodes WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('Error deleting unmatched barcode:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/unmatched-barcodes/auto-resolve — re-run the full lookup chain
-// (item_master barcode → PO archive → EAN barcode→sku → EAN sku→barcodes →
-// item_master SKU → live catalog) against every PENDING unmatched entry.
-// Matches are converted into opening_inventory + their barcode attached to
-// the item; the row is marked RESOLVED. Per the SOP: barcode→SKU is always
-// known; SKU→barcode requires a PO / the EAN registry — this endpoint uses
-// every source we have.
-async function tryAutoResolveOneBarcode(barcode) {
-  const code = String(barcode || '').trim();
-  if (!code) return null;
-
-  // Tier 1 — item_master already has this barcode
-  const masterHit = await pool.query(
-    `SELECT sku, friendly_name, color_code AS color FROM item_master
-      WHERE TRIM(barcode::text) = $1 LIMIT 1`,
-    [code]
-  );
-  if (masterHit.rows.length > 0) {
-    return { sku: masterHit.rows[0].sku, friendly_name: masterHit.rows[0].friendly_name,
-             color: masterHit.rows[0].color, barcode: code, source: 'master_barcode' };
-  }
-
-  // Tier 2 — EAN registry barcode → SKU (size-variant EAN on an existing item)
-  const eanSku = (eanRegistry.barcode_to_sku || {})[code];
-  if (eanSku) {
-    const er = await pool.query(
-      `SELECT sku, friendly_name, color_code AS color FROM item_master
-        WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`,
-      [eanSku.toUpperCase()]
-    );
-    if (er.rows.length > 0) {
-      return { sku: er.rows[0].sku, friendly_name: er.rows[0].friendly_name,
-               color: er.rows[0].color, barcode: code, source: 'ean_index' };
-    }
-    // SKU known to EAN but missing from item_master — auto-create (same shape as barcode lookup chain)
-    const department = deriveCategory(eanSku);
-    const liveHit = (itemMasterLive.items || {})[eanSku];
-    const realName = (liveHit && liveHit.item_name) ? liveHit.item_name : `${department || 'ITEM'} ${eanSku}`;
-    try {
-      await pool.query(
-        `INSERT INTO item_master (sku, barcode, friendly_name, status,
-           category_code, year_code, collection_code, department_code, color_code,
-           material, hs_code, description, category, created_by)
-         VALUES ($1, $2, $3, 'PENDING_IMAGE',
-           'EAN', 'A', 'IMP', '1', 'n/a',
-           'Unknown', '9505100090', 'Auto-created from EAN registry on unmatched-resolve', $4, 'system')
-         ON CONFLICT (sku) DO NOTHING`,
-        [eanSku, code, realName, department || null]
-      );
-      await pool.query(
-        `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING`,
-        [eanSku]
-      );
-      return { sku: eanSku, friendly_name: realName, color: 'n/a', barcode: code, source: 'ean_fallback' };
-    } catch (e) {
-      console.error('[AUTO-RESOLVE] ean create failed:', e.message);
-    }
-  }
-
-  // Tier 3 — input is actually a SKU code (the scanner/operator typed a SKU by mistake)
-  const skuUp = code.toUpperCase().replace(/\s+/g, '');
-  const skuHit = await pool.query(
-    `SELECT sku, friendly_name, color_code AS color, barcode FROM item_master
-      WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`,
-    [skuUp]
-  );
-  if (skuHit.rows.length > 0) {
-    // Resolve to the REAL EAN barcode (per SOP: barcode is always the EAN on the
-    // item, not the SKU text). Prefer the EAN registry's primary EAN, then the
-    // item_master barcode field, then the scanned text as a last resort.
-    const s2b = (eanRegistry.sku_to_barcodes || {})[skuUp];
-    const registryEan = (s2b && s2b.length > 0) ? s2b[0] : null;
-    const realBarcode = registryEan || skuHit.rows[0].barcode || code;
-    return { sku: skuHit.rows[0].sku, friendly_name: skuHit.rows[0].friendly_name,
-             color: skuHit.rows[0].color, barcode: realBarcode, source: 'sku_lookup' };
-  }
-
-  // Tier 4 — SKU is in EAN registry or live catalog but not yet in item_master; pick the
-  // first allocated EAN from the registry and auto-create the row
-  const eanForSku = ((eanRegistry.sku_to_barcodes || {})[skuUp] || [])[0] || null;
-  const liveSkuHit = (itemMasterLive.items || {})[skuUp];
-  if (eanForSku || liveSkuHit) {
-    const department = deriveCategory(skuUp);
-    const realName = (liveSkuHit && liveSkuHit.item_name) ? liveSkuHit.item_name : `${department || 'ITEM'} ${skuUp}`;
-    try {
-      await pool.query(
-        `INSERT INTO item_master (sku, barcode, friendly_name, status,
-           category_code, year_code, collection_code, department_code, color_code,
-           material, hs_code, description, category, created_by)
-         VALUES ($1, $2, $3, 'PENDING_IMAGE',
-           'SKU', 'A', 'IMP', '1', 'n/a',
-           'Unknown', '9505100090', 'Auto-created from SKU on unmatched-resolve', $4, 'system')
-         ON CONFLICT (sku) DO NOTHING`,
-        [skuUp, eanForSku, realName, department || null]
-      );
-      await pool.query(
-        `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING`,
-        [skuUp]
-      );
-      // SKU source → real barcode must be the EAN, NOT the SKU text we just scanned
-      return { sku: skuUp, friendly_name: realName, color: 'n/a', barcode: eanForSku || code, source: 'sku_fallback' };
-    } catch (e) {
-      console.error('[AUTO-RESOLVE] sku create failed:', e.message);
-    }
-  }
-
-  return null;
-}
-
-// Reusable: run the full lookup chain against every PENDING unmatched barcode.
-// Marks matches RESOLVED and flows their qty into opening_inventory (ADD
-// semantics). Called (a) by POST /api/unmatched-barcodes/auto-resolve and
-// (b) at startup so leftovers self-heal on every deploy. Idempotent.
-async function autoResolvePendingUnmatched(orgId, actor) {
-  const orgFilter = orgId ? `AND org_id = ${parseInt(orgId, 10)}` : '';
-  const rows = await pool.query(
-    `SELECT * FROM unmatched_barcodes
-      WHERE status = 'PENDING' ${orgFilter}
-      ORDER BY created_at ASC`
-  );
-  const resolved = [];
-  const skipped = [];
-  for (const ub of rows.rows) {
-    try {
-      const match = await tryAutoResolveOneBarcode(ub.barcode);
-      if (match && match.sku) {
-        // Per SOP: barcode is the EAN, not the SKU text. When the scanner was fed
-        // a SKU (e.g. JW22SSFN303C) we resolve to the canonical EAN from the
-        // registry; when it was fed an EAN we keep that EAN. match.barcode is the
-        // canonical value to write everywhere.
-        const canonicalBarcode = match.barcode || ub.barcode;
-        // Attach the canonical barcode to the SKU (only when item_master.barcode is empty —
-        // barcode lookup chain already set a primary barcode; don't overwrite)
-        await pool.query(
-          `UPDATE item_master SET barcode = COALESCE(NULLIF(barcode, ''), $1) WHERE sku = $2`,
-          [canonicalBarcode, match.sku]
-        );
-        // Convert orphan → opening inventory (ADD semantics, matches scanner save flow)
-        const existing = await pool.query(
-          'SELECT id FROM opening_inventory WHERE sku = $1 AND org_id = $2',
-          [match.sku, ub.org_id]
-        );
-        if (existing.rows.length > 0) {
-          await pool.query(
-            `UPDATE opening_inventory
-                SET qty = qty + $1,
-                    barcode = COALESCE(NULLIF(barcode, ''), $2),
-                    friendly_name = COALESCE(NULLIF(friendly_name, ''), $3),
-                    color = COALESCE(NULLIF(color, ''), $4),
-                    created_by = $5, created_at = NOW()
-              WHERE id = $6`,
-            [ub.qty, canonicalBarcode, match.friendly_name, match.color || 'n/a',
-             actor || 'system', existing.rows[0].id]
-          );
-        } else {
-          await pool.query(
-            `INSERT INTO opening_inventory (sku, barcode, friendly_name, color, qty, org_id, created_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-            [match.sku, canonicalBarcode, match.friendly_name, match.color || 'n/a',
-             ub.qty, ub.org_id, actor || 'system']
-          );
-        }
-        await fillOiPricesForSku(match.sku, ub.org_id);
-        await pool.query(
-          `UPDATE unmatched_barcodes
-              SET status = 'RESOLVED', matched_sku = $1, resolved_at = NOW()
-            WHERE id = $2`,
-          [match.sku, ub.id]
-        );
-        resolved.push({ barcode: canonicalBarcode, sku: match.sku, qty: ub.qty, source: match.source });
-      } else {
-        skipped.push({ id: ub.id, barcode: ub.barcode, qty: ub.qty, reason: 'no_match_in_any_source' });
-      }
-    } catch (rowErr) {
-      console.error('[AUTO-RESOLVE] row failed', ub.barcode, rowErr.message);
-      skipped.push({ id: ub.id, barcode: ub.barcode, qty: ub.qty, reason: 'error: ' + rowErr.message });
-    }
-  }
-  // Price-fill newly created rows immediately — don't wait for the next boot.
-  if (resolved.length > 0) await backfillPricesFromItemPrices();
-  return { resolved, skipped };
-}
-
-app.post('/api/unmatched-barcodes/auto-resolve', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const orgId = req.body && req.body.org_id ? parseInt(req.body.org_id, 10) : null;
-    const { resolved, skipped } = await autoResolvePendingUnmatched(orgId, req.user ? req.user.email : null);
-    logActivity(req.user, 'UNMATCHED_AUTO_RESOLVE', null,
-      { resolved_count: resolved.length, skipped_count: skipped.length });
-    res.json({
-      success: true,
-      resolved_count: resolved.length,
-      skipped_count: skipped.length,
-      resolved,
-      skipped
-    });
-  } catch (err) {
-    console.error('Error in auto-resolve unmatched barcodes:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Canonicalize opening_inventory.barcode to the real EAN. Per SOP: barcode is
-// always the EAN on the item — never the SKU text. Runs (a) at startup as a
-// self-heal, (b) via the /canonicalize-barcodes endpoint. Idempotent.
-async function canonicalizeOpeningInventoryBarcodes() {
-  const rows = await pool.query(
-    `SELECT id, sku, barcode, org_id FROM opening_inventory ORDER BY id`
-  );
-  const fixed = [];
-  const already = [];
-  const unresolved = [];
-  for (const oi of rows.rows) {
-    const sku = (oi.sku || '').trim().toUpperCase();
-    // Look up canonical barcode: EAN registry primary EAN, else item_master barcode
-    const eanFromReg = ((eanRegistry.sku_to_barcodes || {})[sku] || [])[0] || null;
-    let canonical = eanFromReg;
-    if (!canonical) {
-      const im = await pool.query(
-        `SELECT barcode FROM item_master WHERE TRIM(UPPER(sku)) = $1 LIMIT 1`,
-        [sku]
-      );
-      if (im.rows.length > 0 && im.rows[0].barcode) canonical = im.rows[0].barcode.toString().trim();
-    }
-    if (!canonical) {
-      unresolved.push({ id: oi.id, sku, current: oi.barcode });
-      continue;
-    }
-    const current = (oi.barcode || '').toString().trim();
-    if (current === canonical) {
-      already.push({ id: oi.id, sku, barcode: canonical });
-    } else {
-      await pool.query(`UPDATE opening_inventory SET barcode = $1 WHERE id = $2`, [canonical, oi.id]);
-      // Also align item_master.barcode (only if empty)
-      await pool.query(
-        `UPDATE item_master SET barcode = COALESCE(NULLIF(barcode, ''), $1) WHERE TRIM(UPPER(sku)) = $2`,
-        [canonical, sku]
-      );
-      fixed.push({ id: oi.id, sku, from: current, to: canonical });
-    }
-  }
-  return { fixed, already, unresolved };
-}
-
-// POST /api/opening-inventory/canonicalize-barcodes — one-off fixup that rewrites
-// opening_inventory.barcode to the canonical EAN (from registry or item_master).
-// Used to clean up rows that were saved with a SKU code as the barcode (before the
-// canonical-barcode logic landed). Idempotent — re-running does nothing if everything
-// already matches.
-app.post('/api/opening-inventory/canonicalize-barcodes', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const { fixed, already, unresolved } = await canonicalizeOpeningInventoryBarcodes();
-    logActivity(req.user, 'OI_CANONICALIZE_BARCODES', null,
-      { fixed: fixed.length, already: already.length, unresolved: unresolved.length });
-    res.json({
-      success: true,
-      fixed_count: fixed.length,
-      already_count: already.length,
-      unresolved_count: unresolved.length,
-      fixed,
-      already,
-      unresolved
-    });
-  } catch (err) {
-    console.error('Error canonicalizing barcodes:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// POST /api/scan/resolve-unknown — at-scan-time link: attach a scanned-but-unknown barcode
-// to a SKU the user reads from the item tag, the PO, or the D-drive item master.
-// Looks up SKU in item_master first, then falls back to poBarcodeIndex + itemMasterLive.
-// On success: writes item_master.barcode (only if empty), upserts opening_inventory row.
-// On miss: 404 with hint to save as unmatched instead.
-app.post('/api/scan/resolve-unknown', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { barcode, sku, qty, org_id } = req.body || {};
-  if (!barcode || !sku) {
-    return res.status(400).json({ error: 'barcode and sku are required' });
-  }
-  const cleanBarcode = String(barcode).trim();
-  const cleanSku = String(sku).trim().toUpperCase();
-  const cleanQty = Math.max(1, Math.min(9999, parseInt(qty) || 1));
-  const orgId = parseInt(org_id) || 1;
-
-  try {
-    // 1. Look up SKU in item_master
-    const itemRow = await pool.query(
-      `SELECT sku, friendly_name, barcode, color_code AS color, status
-       FROM item_master WHERE TRIM(sku) = $1 LIMIT 1`,
-      [cleanSku]
-    );
-
-    let item;
-    if (itemRow.rows.length > 0) {
-      item = itemRow.rows[0];
-    } else {
-      // 2. Fallback: derive from poBarcodeIndex + itemMasterLive (PO / D-drive import)
-      const liveHit = (itemMasterLive.items || {})[cleanSku];
-      const eanHit = ((eanRegistry.sku_to_barcodes || {})[cleanSku] || [])[0] || null;
-      const poHit = (() => {
-        // poBarcodeIndex is keyed by barcode, not sku — search for this SKU across all POs
-        for (const bc of Object.keys(poBarcodeIndex || {})) {
-          if (poBarcodeIndex[bc] && poBarcodeIndex[bc].sku === cleanSku) {
-            return poBarcodeIndex[bc];
-          }
-        }
-        return null;
-      })();
-
-      if (!liveHit && !poHit && !eanHit) {
-        return res.status(404).json({
-          error: `SKU ${cleanSku} not found in Item Master, PO archive, EAN registry, or live catalog. Try a different SKU or save as unmatched.`,
-          not_found: true
-        });
-      }
-
-      const skuMatch = cleanSku.match(/^[A-Z]{2}\d{2}[A-Z]{2}([A-Z]{1,4})/);
-      const collectionCode = (skuMatch && skuMatch[1]) ? skuMatch[1].substring(0, 10) : 'IMP';
-      const department = deriveCategory(cleanSku);
-      const realName = (liveHit && liveHit.item_name)
-        ? liveHit.item_name
-        : (poHit && poHit.item_name)
-          ? poHit.item_name
-          : `${department || 'ITEM'} ${cleanSku}`;
-
-      // Auto-create item_master row so the barcode can attach
-      await pool.query(
-        `INSERT INTO item_master (sku, barcode, friendly_name, status,
-           category_code, year_code, collection_code, department_code, color_code,
-           material, hs_code, description, category, created_by)
-         VALUES ($1, $2, $3, 'PENDING_IMAGE',
-           'JW', 'A', $4, '1', 'n/a',
-           'Unknown', '9505100090', 'Auto-created via at-scan SKU link', $5, $6)
-         ON CONFLICT (sku) DO NOTHING`,
-        [cleanSku, cleanBarcode, realName, collectionCode, department || null, req.user ? req.user.email : 'system']
-      );
-      // Make sure an inventory row exists
-      await pool.query(
-        `INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING`,
-        [cleanSku]
-      );
-      const reread = await pool.query(
-        `SELECT sku, friendly_name, barcode, color_code AS color, status
-         FROM item_master WHERE sku = $1`,
-        [cleanSku]
-      );
-      item = reread.rows[0];
-      console.log(`[SCAN-RESOLVE] Auto-created ${cleanSku} from at-scan link (barcode ${cleanBarcode})`);
-    }
-
-    // 3. Attach the canonical barcode to the item (only if item has no barcode yet,
-    //    so we don't overwrite a known good barcode with a wrong scan). Per SOP the
-    //    barcode is the EAN, not the SKU text — when the operator typed a SKU into
-    //    the scanner, prefer the EAN registry's primary EAN, then the existing
-    //    item_master barcode, then the scanned value.
-    const eanRegistryEan = ((eanRegistry.sku_to_barcodes || {})[cleanSku] || [])[0] || null;
-    const canonicalBarcode = eanRegistryEan || item.barcode || cleanBarcode;
-    const currentBc = (item.barcode || '').toString().trim();
-    if (!currentBc && canonicalBarcode) {
-      await pool.query('UPDATE item_master SET barcode = $1 WHERE sku = $2', [canonicalBarcode, cleanSku]);
-    } else if (currentBc && currentBc !== canonicalBarcode) {
-      console.log(`[SCAN-RESOLVE] ${cleanSku} item.barcode=${currentBc}, canonical=${canonicalBarcode} (will use canonical for OI row)`);
-    }
-
-    // 4. Upsert opening_inventory row
-    const existing = await pool.query(
-      'SELECT id, qty FROM opening_inventory WHERE sku = $1 AND org_id = $2',
-      [cleanSku, orgId]
-    );
-    if (existing.rows.length > 0) {
-      await pool.query(
-        'UPDATE opening_inventory SET qty = qty + $1, barcode = COALESCE(NULLIF(barcode, $2), $2) WHERE id = $3',
-        [cleanQty, canonicalBarcode, existing.rows[0].id]
-      );
-    } else {
-      await pool.query(
-        `INSERT INTO opening_inventory (sku, barcode, friendly_name, color, qty, org_id, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [cleanSku, canonicalBarcode, item.friendly_name, item.color, cleanQty, orgId, req.user ? req.user.email : 'system']
-      );
-    }
-    await fillOiPricesForSku(cleanSku, orgId);
-
-    logActivity(req.user, 'SCAN_RESOLVE_UNKNOWN', cleanSku, { barcode: canonicalBarcode, qty: cleanQty, org_id: orgId });
-    res.json({
-      success: true,
-      sku: cleanSku,
-      barcode: canonicalBarcode,
-      qty: cleanQty,
-      friendly_name: item.friendly_name,
-      color: item.color,
-      auto_created: !itemRow.rows.length
-    });
-  } catch (err) {
-    console.error('Error in /api/scan/resolve-unknown:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// PUT /api/items/:sku/barcode — update barcode for existing item
-app.put('/api/items/:sku/barcode', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { sku } = req.params;
-  const { barcode } = req.body;
-  if (!barcode) return res.status(400).json({ error: 'Barcode required' });
-
-  try {
-    const result = await pool.query(
-      'UPDATE item_master SET barcode = $1 WHERE sku = $2 RETURNING *',
-      [barcode, sku]
-    );
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Item not found' });
-    }
-    res.json({ success: true, item: result.rows[0] });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ============================================================
-// SOURCING ORDERS — catalogue -> order sheet -> vendor confirm ->
-// item master (auto barcode) -> vendor PO
-// ============================================================
-
-// Catalogue data (built from D:/SAHI_CATALOGUE/vendors/*.xlsx by gen_catalog_json.py).
-// Served auth-only: contains vendor prices.
-let sourcingCatalogue = { generated: '', vendors: [] };
-try {
-  const catPath = path.join(__dirname, 'catalog_data.json');
-  if (fs.existsSync(catPath)) {
-    sourcingCatalogue = JSON.parse(fs.readFileSync(catPath, 'utf8'));
-    const nItems = sourcingCatalogue.vendors.reduce((a, v) => a + v.items.length, 0);
-    console.log(`[SOURCING] Loaded catalogue: ${sourcingCatalogue.vendors.length} vendors / ${nItems} items (generated ${sourcingCatalogue.generated})`);
-  } else {
-    console.log('[SOURCING] catalog_data.json not found - sourcing page will be empty');
-  }
-} catch (e) {
-  console.error('[SOURCING] Failed to load catalog_data.json:', e.message);
-}
-
-app.get('/api/sourcing/catalogue', requireAuthApi(['ADMIN', 'BUYER']), (req, res) => {
-  res.json(sourcingCatalogue);
-});
-
-// PUBLIC count-only diagnostic (no auth, no vendor names/SKUs/prices) —
-// verifies the portal loaded the current catalogue after a deploy.
-app.get('/api/diag/sourcing', (req, res) => {
-  res.json({
-    generated: sourcingCatalogue.generated || null,
-    vendors: sourcingCatalogue.vendors.length,
-    items: sourcingCatalogue.vendors.reduce((a, v) => a + (v.items ? v.items.length : 0), 0),
-    byVendor: sourcingCatalogue.vendors.map(v => ({ code: v.code, items: v.items ? v.items.length : 0 }))
-  });
-});
-
-// Valid EAN-13 in the GS1 200-299 internal-use range (no GS1 licence needed,
-// scans on any standard scanner, resolves only inside this portal).
-// GTIN allocation - COMPANY GS1 CHINA POOL ONLY (locked 2026-10-12).
-// 6941181 is the company's registered GS1 China prefix; the 5 digits that follow are the
-// item reference, allocated strictly sequentially from the highest value already in use.
-// The random 200-range "internal use" codes minted before 2026-10-12 are RETIRED and are
-// never re-issued. A barcode is allocated exactly once, at item creation, and never reused.
-const COMPANY_GTIN_PREFIX = '6941181';
-function gtinCheckDigit(body12) {
-  let s = 0;
-  for (let i = 0; i < 12; i++) s += parseInt(body12[i], 10) * (i % 2 === 0 ? 1 : 3);
-  return String((10 - (s % 10)) % 10);
-}
-async function allocChinaEan13(client) {
-  const db = client || pool;
-  const res = await db.query(
-    "SELECT COALESCE(MAX(CAST(substring(barcode from 8 for 5) AS integer)), 0) AS maxref " +
-    "FROM item_master WHERE barcode LIKE '6941181%' AND length(barcode) = 13"
-  );
-  let ref = Number(res.rows[0].maxref) + 1;
-  for (let guard = 0; guard < 2000; guard++, ref++) {
-    if (ref > 99999) throw new Error('GS1 China item-reference pool exhausted for prefix ' + COMPANY_GTIN_PREFIX);
-    const body = COMPANY_GTIN_PREFIX + String(ref).padStart(5, '0');
-    const code = body + gtinCheckDigit(body);
-    const dup = await db.query('SELECT 1 FROM item_master WHERE barcode = $1 LIMIT 1', [code]);
-    if (!dup.rows.length) return code;
-  }
-  throw new Error('could not allocate a free GTIN from the ' + COMPANY_GTIN_PREFIX + ' pool');
-}
-
-// Import the vendor-CONFIRMED order sheet (same format as the downloaded one:
-// Vendor SKU + Qty, optional Unit Price). Matches against the catalogue, NOT
-// item_master, because these items do not exist yet.
-app.post('/api/sourcing/parse-order-file', requireAuthApi(['ADMIN', 'BUYER']), invoiceFileUpload.single('file'), async (req, res) => {
-  try {
-    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-    const XLSX = require('xlsx');
-    let rows;
-    try {
-      const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
-    } catch (e) {
-      return res.status(400).json({ error: 'Could not read file. Use .csv, .xlsx or .xls.' });
-    }
-    if (!sourcingCatalogue.vendors.length) return res.status(400).json({ error: 'Catalogue data not loaded on server' });
-
-    const pick = (r, names) => {
-      for (const k of Object.keys(r)) {
-        const norm = String(k).trim().toLowerCase().replace(/[\s_()/-]/g, '');
-        if (names.includes(norm)) return r[k];
-      }
-      return undefined;
-    };
-
-    // flat sku -> {item, vendor} map
-    const bySku = {};
-    sourcingCatalogue.vendors.forEach(v => v.items.forEach(it => { bySku[it.sku.toUpperCase()] = { item: it, vendor: v }; }));
-
-    const merged = {};
-    const notFound = [];
-    for (const r of rows) {
-      const skuRaw = pick(r, ['sku', 'vendorsku', 'vendorskucode', 'itemcode', 'code', 'barcode', 'ean', 'partnumber']);
-      const qty = parseInt(pick(r, ['qty', 'quantity', 'pcs', 'units', 'count', 'orderqty', 'confirmedqty']), 10) || 0;
-      const priceRaw = pick(r, ['unitprice', 'price', 'unitpricermb', 'pricecny', 'priceyuan', 'confirmedprice']);
-      const price = (priceRaw !== undefined && priceRaw !== '' && !isNaN(parseFloat(priceRaw))) ? parseFloat(priceRaw) : null;
-      if (skuRaw === undefined || String(skuRaw).trim() === '') continue;
-      const key = String(skuRaw).trim().toUpperCase();
-      if (/^(TOTAL|GRAND\s*TOTAL|SUM|SUBTOTAL)$/.test(key.replace(/\s+/g, ''))) continue; // totals row
-      const hit = bySku[key];
-      if (!hit) { notFound.push(String(skuRaw).trim()); continue; }
-      if (qty <= 0 && !(merged[key])) continue; // skip zero-qty rows unless already added
-      if (merged[key]) {
-        if (qty > 0) merged[key].qty = qty;         // vendor row wins
-        if (price !== null) merged[key].unit_price = price;
-      } else {
-        merged[key] = {
-          sku: hit.item.sku,
-          name: hit.item.name,
-          sub: hit.item.sub,
-          colors: hit.item.colors,
-          size: hit.item.size,
-          packing: hit.item.packing,
-          qty: qty > 0 ? qty : 0,
-          unit_price: price !== null ? price : (hit.item.price_rmb || 0),
-          vendor_code: hit.vendor.code,
-          vendor_name: hit.vendor.name
-        };
-      }
-    }
-    const lines = Object.values(merged).filter(l => l.qty > 0);
-    res.json({ lines, notFound });
-  } catch (err) {
-    console.error('Error parsing sourcing order file:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// COMPLIANCE CHECKPOINT (Simrat, 2026-10-12) - NO "MIX" COLOUR ITEMS.
-// Every colour of a style must be its own item with its own barcode; a "MIX" code makes
-// colour-level sales tracking impossible (critical for BAG: the colour IS the SKU).
-function mixColorViolations(entries) {
-  const bad = [];
-  for (const e of (entries || [])) {
-    const code = String(e.sku || e.sahi_code || e.vendor_sku || '').trim();
-    const name = String(e.name || e.friendly_name || e.description || '');
-    const colorSeg = code.includes('-') ? code.split('-').pop() : '';
-    if (/^mix$/i.test(colorSeg) || /(^|[-_\s])mix($|[-_\s])/i.test(code) || /mix\s*colou?rs?/i.test(name)) {
-      bad.push(code || name);
-    }
-  }
-  return bad;
-}
-
-// Create item_master rows from the CONFIRMED order lines + auto GTIN barcode.
-// Ensures the vendor exists (category HD, currency RMB). Items start with 0 stock;
-// the PO that follows brings the qty in via receiving.
-app.post('/api/sourcing/create-items', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { vendor_code, vendor_name, items } = req.body;
-  if (!vendor_code || !Array.isArray(items) || !items.length) {
-    return res.status(400).json({ error: 'vendor_code and items[] required' });
-  }
-  const mixBad = mixColorViolations(items);
-  const bagMix = mixBad.filter(c => /^BG/i.test(String(c)));
-  if (bagMix.length) {
-    return res.status(400).json({
-      error: 'BAG: MIX colour items are not allowed. Every colour is its own item with its own barcode.',
-      offending: bagMix
-    });
-  }
-  if (mixBad.length) console.warn('[compliance] MIX colour codes outside BAG (flagged, not blocked): ' + mixBad.join(', '));
-  const client = await pool.connect();
-  const created = [], existing = [], errors = [];
-  try {
-    await client.query('BEGIN');
-    // ensure vendor
-    const vExists = await client.query('SELECT vendor_code FROM vendors WHERE vendor_code = $1', [vendor_code]);
-    if (vExists.rows.length === 0) {
-      await client.query(
-        `INSERT INTO vendors (vendor_code, vendor_name, category, currency, is_active)
-         VALUES ($1, $2, 'HD', 'RMB', true) ON CONFLICT (vendor_code) DO NOTHING`,
-        [vendor_code, vendor_name || vendor_code]
-      );
-    }
-    for (const it of items) {
-      if (!it.sku || !it.qty || it.qty <= 0) { errors.push({ sku: it.sku, error: 'sku and positive qty required' }); continue; }
-      try {
-        const dup = await client.query('SELECT sku, barcode FROM item_master WHERE UPPER(sku) = UPPER($1)', [it.sku]);
-        if (dup.rows.length > 0) {
-          existing.push({ sku: it.sku, barcode: dup.rows[0].barcode });
-          continue;
-        }
-        const barcode = await allocChinaEan13(client);
-        const price = parseFloat(it.unit_price) || 0;
-        await client.query(
-          `INSERT INTO item_master (sku, barcode, friendly_name,
-             category_code, year_code, collection_code, department_code, color_code,
-             material, hs_code, description, std_cost_rmb,
-             collection, category, original_qty, balance_qty, status, created_by)
-           VALUES ($1, $2, $3, 'HD', 'A', $4, '1', 'n/a',
-             'Unknown', '9505100090', 'Sourcing catalogue item', $5,
-             $6, $6, 0, 0, 'PENDING_IMAGE', $7)`,
-          [it.sku, barcode, it.friendly_name || it.sku, vendor_code, price, it.sub || 'Sourcing', req.user ? req.user.email : 'system']
-        );
-        await client.query('INSERT INTO inventory (sku, org_id, quantity_on_hand) VALUES ($1, 1, 0) ON CONFLICT DO NOTHING', [it.sku]);
-        created.push({ sku: it.sku, barcode, friendly_name: it.friendly_name || it.sku, unit_price: price, qty: it.qty });
-      } catch (e) {
-        errors.push({ sku: it.sku, error: e.message });
-      }
-    }
-    await client.query('COMMIT');
-  } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (e) {}
-    console.error('sourcing create-items error:', err);
-    return res.status(500).json({ error: err.message });
-  } finally {
-    client.release();
-  }
-  logActivity(req.user, 'SOURCING_ITEMS_CREATED', vendor_code, { created: created.length, existing: existing.length, errors: errors.length });
-  res.json({ success: true, created, existing, errors });
-});
-
-// ===== Sourcing proposed orders (SO): proposed list -> sent -> confirmed -> deposit -> items -> PO =====
-(async () => {
-  try {
-    await pool.query(`CREATE TABLE IF NOT EXISTS sourcing_orders (
-      id SERIAL PRIMARY KEY,
-      order_no TEXT UNIQUE NOT NULL,
-      vendor_code TEXT NOT NULL,
-      vendor_name TEXT,
-      status TEXT NOT NULL DEFAULT 'PROPOSED',
-      total_rmb NUMERIC(12,2) DEFAULT 0,
-      deposit_pct NUMERIC(5,2) DEFAULT 30,
-      deposit_amount NUMERIC(12,2) DEFAULT 0,
-      delivery_date DATE,
-      po_id TEXT,
-      lines JSONB NOT NULL DEFAULT '[]'::jsonb,
-      created_by TEXT,
-      created_at TIMESTAMPTZ DEFAULT now(),
-      updated_at TIMESTAMPTZ DEFAULT now()
-    )`);
-  } catch (e) { console.error('sourcing_orders migration warning:', e.message); }
-})();
-
-app.get('/api/sourcing/orders', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  try {
-    const r = await pool.query('SELECT * FROM sourcing_orders ORDER BY id DESC LIMIT 200');
-    res.json({ orders: r.rows });
-  } catch (err) { console.error('sourcing orders list error:', err); res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/sourcing/propose', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const { vendor_code, vendor_name, items, delivery_date } = req.body || {};
-  if (!vendor_code || !Array.isArray(items) || !items.length) return res.status(400).json({ error: 'vendor_code and items[] required' });
-  const mixBad = mixColorViolations(items);
-  const bagMix = mixBad.filter(c => /^BG/i.test(String(c)));
-  if (bagMix.length) {
-    return res.status(400).json({
-      error: 'BAG: MIX colour lines are not allowed. Split the style into one line per colour (own SAHI code + barcode).',
-      offending: bagMix
-    });
-  }
-  if (mixBad.length) console.warn('[compliance] MIX colour codes outside BAG (flagged, not blocked): ' + mixBad.join(', '));
-  const lines = items.map(it => ({
-    vendor_sku: String(it.vendor_sku || it.sku || ''),
-    name: it.name || '', category: it.category || it.sub || '',
-    colors: it.colors || '', size: it.size || '', packing: it.packing || '',
-    qty_per_carton: it.qty_per_carton || '', carton: it.carton || '', volume: it.volume || '',
-    image: it.image || '',
-    qty: parseInt(it.qty, 10) || 0,
-    unit_price: parseFloat(it.unit_price) || 0,
-    confirmed_price: parseFloat(it.confirmed_price) || 0,
-    sahi_code: it.sahi_code || '', barcode: it.barcode || ''
-  })).filter(l => l.vendor_sku && l.qty > 0);
-  if (!lines.length) return res.status(400).json({ error: 'no valid lines (vendor sku + qty required)' });
-  const total = lines.reduce((a, l) => a + (l.confirmed_price > 0 ? l.confirmed_price : l.unit_price) * l.qty, 0);
-  try {
-    const ex = await pool.query(`SELECT id, order_no FROM sourcing_orders WHERE vendor_code = $1 AND status IN ('PROPOSED','SENT') ORDER BY id DESC LIMIT 1`, [vendor_code]);
-    let id, orderNo;
-    if (ex.rows.length) {
-      id = ex.rows[0].id; orderNo = ex.rows[0].order_no;
-      await pool.query(`UPDATE sourcing_orders SET vendor_name = $2, lines = $3::jsonb, total_rmb = $4, delivery_date = $5, status = 'PROPOSED', updated_at = now() WHERE id = $1`,
-        [id, vendor_name || vendor_code, JSON.stringify(lines), total, delivery_date || null]);
-    } else {
-      const n = await pool.query('SELECT COALESCE(MAX(id), 0) + 1 AS n FROM sourcing_orders');
-      orderNo = 'SO-' + (1000 + parseInt(n.rows[0].n, 10));
-      const ins = await pool.query(
-        `INSERT INTO sourcing_orders (order_no, vendor_code, vendor_name, status, total_rmb, delivery_date, lines, created_by)
-         VALUES ($1, $2, $3, 'PROPOSED', $4, $5, $6::jsonb, $7) RETURNING id`,
-        [orderNo, vendor_code, vendor_name || vendor_code, total, delivery_date || null, JSON.stringify(lines), req.user ? req.user.email : 'system']);
-      id = ins.rows[0].id;
-    }
-    logActivity(req.user, 'SOURCING_PROPOSED', orderNo, { vendor_code, lines: lines.length, total_rmb: total.toFixed(2) });
-    res.json({ success: true, id, order_no: orderNo, total_rmb: total, lines });
-  } catch (err) { console.error('sourcing propose error:', err); res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/sourcing/orders/:id/status', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const { status, deposit_amount, confirmed_lines, delivery_date, po_id } = req.body || {};
-  const ALLOWED = ['PROPOSED', 'SENT', 'CONFIRMED', 'DEPOSIT_PAID', 'ITEMS_CREATED', 'PO_CREATED', 'CANCELLED'];
-  if (!ALLOWED.includes(status)) return res.status(400).json({ error: 'invalid status' });
-  try {
-    const cur = await pool.query('SELECT * FROM sourcing_orders WHERE id = $1', [id]);
-    if (!cur.rows.length) return res.status(404).json({ error: 'order not found' });
-    const o = cur.rows[0];
-    let lines = o.lines || [];
-    if (Array.isArray(confirmed_lines) && confirmed_lines.length) {
-      const bySku = {};
-      confirmed_lines.forEach(c => { bySku[String(c.vendor_sku)] = c; });
-      lines = lines.map(l => {
-        const c = bySku[String(l.vendor_sku)];
-        if (!c) return l;
-        return { ...l,
-          qty: parseInt(c.qty, 10) > 0 ? parseInt(c.qty, 10) : l.qty,
-          confirmed_price: parseFloat(c.price) > 0 ? parseFloat(c.price) : (l.confirmed_price > 0 ? l.confirmed_price : l.unit_price),
-          sahi_code: c.sahi_code || l.sahi_code || '' };
-      });
-    }
-    const unit = (l) => (l.confirmed_price > 0 ? l.confirmed_price : l.unit_price);
-    const total = lines.reduce((a, l) => a + unit(l) * l.qty, 0);
-    let deposit = parseFloat(o.deposit_amount) || 0;
-    if (status === 'DEPOSIT_PAID') {
-      const pct = parseFloat(o.deposit_pct) || 30;
-      deposit = (parseFloat(deposit_amount) > 0) ? parseFloat(deposit_amount) : total * pct / 100;
-    }
-    await pool.query(
-      `UPDATE sourcing_orders SET status = $2, lines = $3::jsonb, total_rmb = $4, deposit_amount = $5,
-         delivery_date = COALESCE($6, delivery_date), po_id = COALESCE($7, po_id), updated_at = now() WHERE id = $1`,
-      [id, status, JSON.stringify(lines), total, deposit, delivery_date || null, po_id || null]);
-    logActivity(req.user, 'SOURCING_STATUS', o.order_no, { status, total_rmb: total.toFixed(2), deposit_rmb: deposit ? deposit.toFixed(2) : undefined, po_id: po_id || undefined });
-    res.json({ success: true, status, total_rmb: total, deposit_amount: deposit, lines });
-  } catch (err) { console.error('sourcing status error:', err); res.status(500).json({ error: err.message }); }
-});
-
-app.post('/api/sourcing/orders/:id/items', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const { mappings } = req.body || {};
-  try {
-    const cur = await pool.query('SELECT * FROM sourcing_orders WHERE id = $1', [id]);
-    if (!cur.rows.length) return res.status(404).json({ error: 'order not found' });
-    const o = cur.rows[0];
-    const bySku = {};
-    (mappings || []).forEach(m => { bySku[String(m.vendor_sku)] = m; });
-    const lines = (o.lines || []).map(l => bySku[String(l.vendor_sku)]
-      ? { ...l, sahi_code: bySku[String(l.vendor_sku)].sahi_code || l.sahi_code || '', barcode: bySku[String(l.vendor_sku)].barcode || l.barcode || '' }
-      : l);
-    await pool.query(`UPDATE sourcing_orders SET lines = $2::jsonb, status = 'ITEMS_CREATED', updated_at = now() WHERE id = $1`, [id, JSON.stringify(lines)]);
-    logActivity(req.user, 'SOURCING_STATUS', o.order_no, { status: 'ITEMS_CREATED' });
-    res.json({ success: true });
-  } catch (err) { console.error('sourcing items error:', err); res.status(500).json({ error: err.message }); }
-});
-
-app.get('/api/diag/sourcing-orders', async (req, res) => {
-  let exceljs = false;
-  try { require('exceljs'); exceljs = true; } catch (e) { exceljs = false; }
-  try {
-    const r = await pool.query('SELECT status, COUNT(*)::int AS n FROM sourcing_orders GROUP BY status ORDER BY status');
-    res.json({ exceljs: exceljs, orders: r.rows });
-  } catch (e) { res.json({ exceljs: exceljs, error: e.message }); }
-});
-
-app.post('/api/sourcing/orders/:id/lines', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const { lines } = req.body || {};
-  if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'lines[] required' });
-  try {
-    const cur = await pool.query('SELECT * FROM sourcing_orders WHERE id = $1', [id]);
-    if (!cur.rows.length) return res.status(404).json({ error: 'order not found' });
-    if (cur.rows[0].status === 'PO_CREATED') return res.status(400).json({ error: 'PO already created - order is locked' });
-    const clean = lines.map(it => ({
-      vendor_sku: String(it.vendor_sku || it.sku || ''),
-      name: it.name || '', category: it.category || it.sub || '',
-      colors: it.colors || '', size: it.size || '', packing: it.packing || '',
-      qty_per_carton: it.qty_per_carton || '', carton: it.carton || '', volume: it.volume || '',
-      image: it.image || '',
-      qty: parseInt(it.qty, 10) || 0,
-      unit_price: parseFloat(it.unit_price) || 0,
-      confirmed_price: parseFloat(it.confirmed_price) || 0,
-      sahi_code: it.sahi_code || '', barcode: it.barcode || ''
-    })).filter(l => l.vendor_sku && l.qty > 0);
-    if (!clean.length) return res.status(400).json({ error: 'no valid lines (vendor sku + qty required)' });
-    const total = clean.reduce((a, l) => a + (l.confirmed_price > 0 ? l.confirmed_price : l.unit_price) * l.qty, 0);
-    await pool.query(`UPDATE sourcing_orders SET lines = $2::jsonb, total_rmb = $3, updated_at = now() WHERE id = $1`, [id, JSON.stringify(clean), total]);
-    logActivity(req.user, 'SOURCING_LINES_EDITED', cur.rows[0].order_no, { lines: clean.length, total_rmb: total.toFixed(2) });
-    res.json({ success: true, total_rmb: total, lines: clean });
-  } catch (err) { console.error('sourcing lines error:', err); res.status(500).json({ error: err.message }); }
-});
-
-app.get('/api/sourcing/orders/:id/xlsx', requireAuthApi(['ADMIN', 'BUYER']), async (req, res) => {
-  let ExcelJS;
-  try { ExcelJS = require('exceljs'); } catch (e) { return res.status(500).json({ error: 'exceljs not installed on server' }); }
-  const id = parseInt(req.params.id, 10);
-  try {
-    const cur = await pool.query('SELECT * FROM sourcing_orders WHERE id = $1', [id]);
-    if (!cur.rows.length) return res.status(404).json({ error: 'order not found' });
-    const o = cur.rows[0];
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('Order Sheet');
-    ws.columns = [
-      { header: 'Photo', key: 'photo', width: 14 },
-      { header: 'Vendor SKU', key: 'sku', width: 16 },
-      { header: 'Product Name', key: 'name', width: 34 },
-      { header: 'Category', key: 'cat', width: 18 },
-      { header: 'Colors', key: 'colors', width: 20 },
-      { header: 'Size', key: 'size', width: 16 },
-      { header: 'Packing', key: 'packing', width: 16 },
-      { header: 'Qty/Carton', key: 'qpc', width: 10 },
-      { header: 'Carton Size (cm)', key: 'carton', width: 14 },
-      { header: 'Volume (m3)', key: 'vol', width: 11 },
-      { header: 'Order Qty', key: 'qty', width: 10 },
-      { header: 'Unit Price (RMB)', key: 'price', width: 14 },
-      { header: 'Line Total (RMB)', key: 'total', width: 14 },
-      { header: 'SAHI Item Code', key: 'sahi', width: 16 },
-      { header: 'Confirmed Price (RMB)', key: 'conf', width: 16 }
-    ];
-    const hdr = ws.getRow(1);
-    hdr.font = { bold: true };
-    hdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF87CEEB' } };
-    const lines = o.lines || [];
-    const photoMap = await soLoadPhotos(lines);
-    for (const l of lines) {
-      const unit = l.confirmed_price > 0 ? l.confirmed_price : l.unit_price;
-      const tbc = !(unit > 0);
-      const row = ws.addRow({
-        photo: '', sku: l.vendor_sku, name: l.name, cat: l.category, colors: l.colors, size: l.size,
-        packing: l.packing, qpc: l.qty_per_carton || '', carton: l.carton || '', vol: l.volume || '',
-        qty: l.qty, price: tbc ? 'TBC' : unit, total: tbc ? '' : +(unit * l.qty).toFixed(2), sahi: l.sahi_code || '', conf: l.confirmed_price > 0 ? l.confirmed_price : ''
-      });
-      row.height = 78;
-      const ph = photoMap.get(l.image);
-      if (ph) {
-        try {
-          const imgId = wb.addImage({ buffer: ph.buf, extension: ph.ext });
-          ws.addImage(imgId, { tl: { col: 0.05, row: row.number - 0.92 }, ext: { width: 92, height: 92 } });
-        } catch (e) { }
-      }
-    }
-    const grand = lines.reduce((a, l) => a + (l.confirmed_price > 0 ? l.confirmed_price : l.unit_price) * l.qty, 0);
-    const totalRow = ws.addRow({ sku: 'TOTAL', total: +grand.toFixed(2) });
-    totalRow.font = { bold: true };
-    const tbcLines = lines.filter(l => !((l.confirmed_price > 0 ? l.confirmed_price : l.unit_price) > 0));
-    if (tbcLines.length) {
-      const note = ws.addRow({ sku: 'TBC', name: tbcLines.length + ' line(s) above show TBC - no price in the vendor quotation yet, so they are NOT in the TOTAL. Ask the vendor to quote them before the deposit.' });
-      note.font = { bold: true, color: { argb: 'FFB71C1C' } };
-    }
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename="' + o.order_no + '_order_sheet_' + o.vendor_code + '.xlsx"');
-    await wb.xlsx.write(res);
-    res.end();
-  } catch (err) { console.error('sourcing xlsx error:', err); res.status(500).json({ error: err.message }); }
-});
-
-// ---- Sourcing: photo reachability diagnostic (allowlisted hosts only) ----
-app.get('/api/diag/photo-fetch', async (req, res) => {
-  const ALLOW = ['hd-item-catalogue.app.workbuddy.host', 'sahi-mcp.onrender.com'];
-  let url = String(req.query.url || '');
-  if (!url) {
-    try { url = (sourcingCatalogue.vendors[0].items[0] || {}).image || ''; } catch (e) { }
-    if (!url) return res.json({ error: 'no catalogue image url available' });
-  }
-  try {
-    const u = new URL(url);
-    if (!ALLOW.includes(u.hostname)) return res.status(400).json({ error: 'host not allowed', host: u.hostname });
-  } catch (e) { return res.status(400).json({ error: 'bad url' }); }
-  const t0 = Date.now();
-  try {
-    const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), 12000);
-    const r = await fetch(url, { signal: ac.signal });
-    clearTimeout(t);
-    const buf = Buffer.from(await r.arrayBuffer());
-    const f = path.join(__dirname, 'public', 'catalogue-images', path.basename(new URL(url).pathname));
-    res.json({ url: url, status: r.status, bytes: buf.length, contentType: r.headers.get('content-type'), ms: Date.now() - t0, localCopyExists: fs.existsSync(f) });
-  } catch (e) {
-    res.json({ url: url, error: e.message + ' | ' + ((e.cause && e.cause.message) || ''), ms: Date.now() - t0 });
-  }
-});
-
-// ---- Sourcing: parallel photo loader (preview host answers in ~3.8 s/photo) ----
-const soPhotoCache = new Map();
-async function soLoadPhotos(lines) {
-  const out = new Map();
-  const uniq = Array.from(new Set((lines || []).map(l => l && l.image).filter(Boolean)));
-  const loadOne = async (url) => {
-    if (soPhotoCache.has(url)) { const c = soPhotoCache.get(url); if (c) out.set(url, c); return; }
-    try {
-      const ac = new AbortController();
-      const t = setTimeout(() => ac.abort(), 15000);
-      const r = await fetch(url, { signal: ac.signal });
-      clearTimeout(t);
-      if (!r.ok) return;
-      const buf = Buffer.from(await r.arrayBuffer());
-      const rec = { buf: buf, ext: /\.png$/i.test(url) ? 'png' : 'jpeg' };
-      soPhotoCache.set(url, rec);
-      out.set(url, rec);
-    } catch (e) {
-      try {
-        const lb = path.join(__dirname, 'public', 'catalogue-images', path.basename(new URL(url).pathname));
-        if (fs.existsSync(lb)) {
-          const rec = { buf: fs.readFileSync(lb), ext: /\.png$/i.test(lb) ? 'png' : 'jpeg' };
-          soPhotoCache.set(url, rec);
-          out.set(url, rec);
-        }
-      } catch (e2) { }
-    }
-  };
-  let idx = 0;
-  const CONC = 8;
-  const workers = [];
-  for (let w = 0; w < Math.min(CONC, uniq.length); w++) {
-    workers.push((async () => { while (idx < uniq.length) { const u = uniq[idx++]; await loadOne(u); } })());
-  }
-  await Promise.all(workers);
-  return out;
-}
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`🚀 Portal running on port ${PORT}`));

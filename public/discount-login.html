@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAHI LONDON — Private Discount Stock Access</title>
+<style>
+  * { box-sizing:border-box; }
+  body { font-family:'Segoe UI',Arial,sans-serif; background:linear-gradient(160deg,#EAF6FB 0%,#F4F6F8 55%,#FFF0F4 100%); color:#1F2937; margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:18px; }
+  .card { width:min(420px,100%); background:#fff; border-radius:12px; box-shadow:0 10px 34px rgba(16,51,63,.13); overflow:hidden; }
+  .head { background:#87CEEB; padding:22px 26px; text-align:center; }
+  .head .logo img { height:48px; display:block; margin:0 auto 10px; background:#fff; border-radius:5px; padding:4px 14px; border:1px solid rgba(255,255,255,.8); }
+  .head h1 { margin:0; font-size:15px; letter-spacing:2px; color:#10333F; }
+  .head .sub { margin-top:5px; font-size:10px; letter-spacing:1px; color:#10333F; opacity:.85; }
+  .body { padding:26px 28px 28px; }
+  .body .intro { font-size:12px; color:#6B7280; text-align:center; margin:0 0 20px; line-height:1.5; }
+  label { display:block; font-size:10px; font-weight:800; letter-spacing:.8px; color:#10333F; text-transform:uppercase; margin-bottom:5px; }
+  input { width:100%; padding:10px 12px; border:1px solid #CBD5E1; border-radius:6px; font-size:13px; margin-bottom:15px; outline:none; }
+  input:focus { border-color:#87CEEB; box-shadow:0 0 0 3px rgba(135,206,235,.25); }
+  .btn { width:100%; padding:11px; border:none; border-radius:6px; background:#1F2937; color:#FFB7C5; font-size:12px; font-weight:800; letter-spacing:1px; cursor:pointer; }
+  .btn:hover { background:#10333F; }
+  .err { display:none; margin-top:12px; padding:9px 11px; border-radius:6px; background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; font-size:11px; text-align:center; }
+  .foot { margin-top:18px; padding-top:12px; border-top:1px solid #E3E7EC; font-size:10px; color:#94A3B8; text-align:center; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="head">
+    <div class="logo"><img src="/sahi_logo.png" alt="SAHI LONDON"></div>
+    <h1>SAHI LONDON</h1>
+    <div class="sub">DISCOUNT STOCK &nbsp;·&nbsp; PRIVATE CUSTOMER ACCESS</div>
+  </div>
+  <div class="body">
+    <p class="intro">This catalogue is private. Enter the Customer ID and password provided by SAHI to view products and discounted prices.</p>
+    <form id="f" onsubmit="login(event)">
+      <label for="loginId">Customer ID</label>
+      <input id="loginId" autocomplete="username" placeholder="Your Customer ID" required autofocus>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" placeholder="Your Password" required>
+      <button class="btn" type="submit">OPEN DISCOUNT STOCK</button>
+    </form>
+    <div class="err" id="err"></div>
+    <div class="foot">Credentials are issued individually by SAHI · Do not share</div>
+  </div>
+</div>
+<script>
+function login(e){
+  e.preventDefault();
+  const err = document.getElementById('err');
+  err.style.display='none';
+  fetch('/api/discount/login',{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({loginId:document.getElementById('loginId').value.trim(),password:document.getElementById('password').value})
+  }).then(async r=>{
+    const j=await r.json();
+    if(!r.ok){ err.textContent=j.error||'Invalid customer ID or password.'; err.style.display='block'; return; }
+    if(location.pathname==='/discount-stock.html') location.reload();
+    else location.href='/discount-stock.html';
+  }).catch(()=>{ err.textContent='Connection error. Please try again.'; err.style.display='block'; });
+}
+</script>
+</body>
+</html>

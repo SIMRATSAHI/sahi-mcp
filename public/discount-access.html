@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAHI Portal — Discount Stock Customer Logins</title>
+<style>
+  * { box-sizing:border-box; }
+  body { font-family:'Segoe UI',Arial,sans-serif; background:#f4f6f8; color:#1F2937; margin:0; padding:18px; }
+  .wrap { max-width:1000px; margin:auto; background:#fff; border-radius:10px; box-shadow:0 2px 10px rgba(0,0,0,.07); overflow:hidden; }
+  .top { background:#87CEEB; padding:14px 22px; display:flex; justify-content:space-between; align-items:center; }
+  .top h1 { margin:0; font-size:19px; letter-spacing:2px; color:#10333F; }
+  .top .sub { font-size:11px; color:#10333F; opacity:.9; margin-top:3px; }
+  .nav { display:flex; gap:16px; padding:10px 22px; border-bottom:2px solid #FFB7C5; flex-wrap:wrap; align-items:center; }
+  .nav a { text-decoration:none; color:#0B6B8A; font-size:12px; font-weight:700; }
+  .nav a.active { color:#9C2B45; background:#FFF0F4; border:1px solid #FFB7C5; border-radius:4px; padding:3px 9px; }
+  .body { padding:20px 22px 28px; }
+  .panel { border:1px solid #D3D3D3; border-radius:8px; padding:16px; background:#FAFBFC; margin-bottom:18px; }
+  .panel h2 { margin:0 0 12px; font-size:12px; letter-spacing:1px; color:#10333F; text-transform:uppercase; }
+  .form { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .field { flex:1; min-width:150px; }
+  .field label { display:block; font-size:9px; font-weight:800; letter-spacing:.7px; color:#6B7280; text-transform:uppercase; margin-bottom:4px; }
+  .field input { width:100%; padding:8px 10px; border:1px solid #CBD5E1; border-radius:5px; font-size:12px; }
+  .btn { padding:9px 14px; border:none; border-radius:5px; background:#FFB7C5; color:#4A1B26; font-size:11px; font-weight:800; cursor:pointer; }
+  .btn:hover { background:#F8A2B4; }
+  .btn.ghost { background:#fff; border:1px solid #CBD5E1; color:#374151; }
+  .btn.danger { background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; }
+  .msg { display:none; margin-top:10px; padding:8px 10px; border-radius:5px; font-size:11px; }
+  .msg.ok { display:block; background:#EAF6FB; border:1px solid #87CEEB; color:#10333F; }
+  .msg.bad { display:block; background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; }
+  table { width:100%; border-collapse:collapse; }
+  th { background:#1F2937; color:#fff; font-size:10px; letter-spacing:.7px; text-align:left; padding:8px 10px; }
+  td { border-bottom:1px solid #E3E7EC; padding:8px 10px; font-size:12px; }
+  .id { font-family:Consolas,monospace; font-weight:800; color:#10333F; }
+  .tag { display:inline-block; border-radius:12px; padding:2px 8px; font-size:10px; font-weight:800; }
+  .tag.on { background:#EAF6FB; border:1px solid #87CEEB; color:#10333F; }
+  .tag.off { background:#F3F4F6; border:1px solid #D3D3D3; color:#6B7280; }
+  .acts { display:flex; gap:6px; flex-wrap:wrap; }
+  .note { font-size:11px; color:#6B7280; margin-top:12px; line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div><h1>SAHI LONDON</h1><div class="sub">DISCOUNT STOCK &nbsp;·&nbsp; CUSTOMER LOGIN MANAGEMENT</div></div>
+    <div class="logo"><img src="/sahi_logo.png" alt="SAHI LONDON" style="height:38px;background:#fff;border-radius:4px;padding:3px 10px;"></div>
+  </div>
+  <div class="nav">
+    <a href="/">Sell (Invoice)</a><a href="/create-po.html">Create PO</a><a href="/items.html">Item Master</a>
+    <a href="/discount-stock.html">Discount Stock</a>
+    <a href="/discount-access.html" class="active">Customer Logins</a>
+  </div>
+  <div class="body">
+    <div class="panel">
+      <h2>Create Customer Login</h2>
+      <div class="form">
+        <div class="field"><label>Customer ID (share with customer)</label><input id="loginId" placeholder="e.g. CUST-ACME-01" autocomplete="off"></div>
+        <div class="field"><label>Customer / Company Name</label><input id="label" placeholder="e.g. Acme Boutique" autocomplete="off"></div>
+        <div class="field"><label>Password (share with customer)</label><input id="password" type="text" placeholder="Min 6 characters" autocomplete="off"></div>
+        <button class="btn" onclick="create()">CREATE LOGIN</button>
+      </div>
+      <div class="msg" id="msg"></div>
+    </div>
+    <h2 style="font-size:12px;letter-spacing:1px;color:#10333F;text-transform:uppercase;margin:0 0 10px;">Issued Customer Logins</h2>
+    <table>
+      <thead><tr><th style="width:170px">CUSTOMER ID</th><th style="width:190px">NAME</th><th style="width:90px">STATUS</th><th style="width:140px">LAST LOGIN</th><th style="width:140px">CREATED</th><th>ACTIONS</th></tr></thead>
+      <tbody id="tb"></tbody>
+    </table>
+    <div class="note">Each customer sees only the private Discount Stock catalogue with its photos and prices. Disabling or deleting a login immediately revokes access. Passwords are stored as salted scrypt hashes — never in plain text.</div>
+  </div>
+</div>
+<script>
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function fmt(s){ return s ? String(s).replace('T',' ').slice(0,16) : '—'; }
+function show(m,ok){ const e=document.getElementById('msg'); e.textContent=m; e.className='msg '+(ok?'ok':'bad'); }
+async function api(path,opt){
+  const r=await fetch(path,Object.assign({headers:{'Content-Type':'application/json'}},opt||{}));
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.error||'Request failed');
+  return j;
+}
+async function load(){
+  try{
+    const rows=await api('/api/admin/discount-access');
+    document.getElementById('tb').innerHTML = rows.length ? rows.map(x=>
+      `<tr><td class="id">${esc(x.login_id)}</td><td>${esc(x.label||'—')}</td>`+
+      `<td><span class="tag ${x.is_active?'on':'off'}">${x.is_active?'ACTIVE':'DISABLED'}</span></td>`+
+      `<td>${fmt(x.last_login_at)}</td><td>${fmt(x.created_at)}</td>`+
+      `<td class="acts"><button class="btn ghost" onclick="resetPw(${x.id},'${esc(x.login_id).replace(/'/g,"\\'")}')">Reset Password</button>`+
+      `<button class="btn ghost" onclick="toggle(${x.id},${!x.is_active})">${x.is_active?'Disable':'Enable'}</button>`+
+      `<button class="btn danger" onclick="del(${x.id},'${esc(x.login_id).replace(/'/g,"\\'")}')">Delete</button></td></tr>`
+    ).join('') : '<tr><td colspan="6" style="color:#6B7280;">No customer logins yet.</td></tr>';
+  }catch(e){ show(e.message,false); }
+}
+async function create(){
+  try{
+    const body={loginId:document.getElementById('loginId').value.trim(),label:document.getElementById('label').value.trim(),password:document.getElementById('password').value};
+    await api('/api/admin/discount-access',{method:'POST',body:JSON.stringify(body)});
+    show('Customer login created: '+body.loginId+' / '+body.password,true);
+    document.getElementById('loginId').value=''; document.getElementById('label').value=''; document.getElementById('password').value='';
+    load();
+  }catch(e){ show(e.message,false); }
+}
+async function resetPw(id,loginId){
+  const pw=prompt('New password for '+loginId+' (min 6 characters):');
+  if(!pw) return;
+  try{ await api('/api/admin/discount-access/'+id,{method:'PATCH',body:JSON.stringify({password:pw})}); show('Password reset for '+loginId+': '+pw,true); load(); }
+  catch(e){ show(e.message,false); }
+}
+async function toggle(id,active){
+  try{ await api('/api/admin/discount-access/'+id,{method:'PATCH',body:JSON.stringify({isActive:active})}); show('Login '+(active?'enabled':'disabled'),true); load(); }
+  catch(e){ show(e.message,false); }
+}
+async function del(id,loginId){
+  if(!confirm('Delete customer login '+loginId+'? Their access will be revoked immediately.')) return;
+  try{ await api('/api/admin/discount-access/'+id,{method:'DELETE'}); show('Deleted '+loginId,true); load(); }
+  catch(e){ show(e.message,false); }
+}
+load();
+</script>
+</body>
+</html>
