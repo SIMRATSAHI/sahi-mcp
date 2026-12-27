@@ -102,12 +102,12 @@
   </div>
   <div class="body">
     <div class="kpis">
-      <div class="kpi hl"><b>SKU Lines</b><span>212</span></div>
-      <div class="kpi hl"><b>Total Units</b><span>7,229</span></div>
-      <div class="kpi"><b>Earrings</b><span>97</span></div>
-      <div class="kpi"><b>Necklaces</b><span>53</span></div>
-      <div class="kpi"><b>Rings</b><span>28</span></div>
-      <div class="kpi"><b>Bracelets / Brooches</b><span>34</span></div>
+      <div class="kpi hl"><b>SKU Lines</b><span id="kLines">—</span></div>
+      <div class="kpi hl"><b>Total Units</b><span id="kUnits">—</span></div>
+      <div class="kpi"><b>Earrings</b><span id="kEar">—</span></div>
+      <div class="kpi"><b>Necklaces</b><span id="kNeck">—</span></div>
+      <div class="kpi"><b>Rings</b><span id="kRing">—</span></div>
+      <div class="kpi"><b>Bracelets / Brooches</b><span id="kOther">—</span></div>
     </div>
     <div class="toolbar">
       <input id="q" placeholder="Search SKU code or barcode..." oninput="render()">
@@ -206,6 +206,12 @@ function render(){
   const r = rate();
   const pct = Math.round(r*100);
   viewRows = filtered();
+  document.getElementById('kLines').textContent = viewRows.length.toLocaleString('en-US');
+  document.getElementById('kUnits').textContent = viewRows.reduce((a,b)=>a+(b.qty||0),0).toLocaleString('en-US');
+  document.getElementById('kEar').textContent = viewRows.filter(x=>x.cat==='EARRINGS').length.toLocaleString('en-US');
+  document.getElementById('kNeck').textContent = viewRows.filter(x=>x.cat==='NECKLACE').length.toLocaleString('en-US');
+  document.getElementById('kRing').textContent = viewRows.filter(x=>x.cat==='RING').length.toLocaleString('en-US');
+  document.getElementById('kOther').textContent = viewRows.filter(x=>x.cat==='BRACELET'||x.cat==='BROOCH').length.toLocaleString('en-US');
   document.getElementById('tb').innerHTML = viewRows.map((x,i) =>
     `<tr onclick="openModal(${i})"><td class="imgc">${x.img?`<img class="ph" src="${x.img}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">`:''}<div class="noph" style="${x.img?'display:none':''}">NO<br>PHOTO</div></td>`+
     `<td class="sku">${esc(x.sku)}</td><td class="bc">${esc(x.bc||'—')}</td><td><span class="cat">${esc(x.cat)}</span></td>`+
