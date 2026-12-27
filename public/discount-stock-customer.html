@@ -31,6 +31,10 @@
   .chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
   .chip { border:1px solid #CBD5E1; background:#fff; color:#374151; border-radius:20px; padding:5px 12px; font-size:11px; font-weight:700; cursor:pointer; }
   .chip.on { background:#1F2937; color:#FFB7C5; border-color:#1F2937; }
+  .chip.coll { border-color:#A9D8EE; color:#10333F; }
+  .chip.coll.on { background:#10333F; color:#87CEEB; border-color:#10333F; }
+  .collabel { font-size:10px; font-weight:800; letter-spacing:.8px; color:#0B6B8A; text-transform:uppercase; margin-right:4px; }
+  .colls { align-items:center; margin-bottom:14px; }
   .btn { padding:8px 13px; border:none; border-radius:5px; background:#FFB7C5; color:#4A1B26; font-size:11px; font-weight:700; cursor:pointer; }
   .btn:hover { background:#F8A2B4; }
   .btn.ghost { background:#fff; border:1px solid #CBD5E1; color:#4B5563; padding:8px 10px; }
@@ -113,6 +117,7 @@
       <button class="btn ghost" onclick="exportCSV()">CSV</button>
     </div>
     <div class="chips" id="chips"></div>
+    <div class="chips colls" id="collChips"></div>
     <div class="meta" id="meta"></div>
     <table>
       <thead><tr><th style="width:66px">IMG</th><th style="width:180px">SKU CODE</th><th style="width:170px">BARCODE NUMBER</th><th style="width:125px">CATEGORY</th><th style="text-align:right;width:75px">QTY</th><th style="text-align:right;width:110px">MRP / RRP (€)</th><th style="text-align:right;width:95px">DISCOUNT</th><th style="text-align:right;width:130px">DISCOUNTED PRICE (€)</th></tr></thead>
@@ -137,6 +142,7 @@
         <div class="bigsku" id="msku"></div>
         <div class="kv"><span>Barcode Number</span><b id="mbc"></b></div>
         <div class="kv"><span>Category</span><b id="mcat"></b></div>
+        <div class="kv"><span>Collection</span><b id="mcoll"></b></div>
         <div class="kv"><span>Available Qty</span><b id="mqty"></b></div>
         <div class="kv"><span>MRP / RRP</span><b id="mrrp" style="text-decoration:line-through;color:#8A97A4"></b></div>
         <div class="kv"><span>Discount</span><b id="mpct" style="color:#9C2B45"></b></div>
@@ -156,18 +162,37 @@
 <script>
 let DATA = [];
 let cat = 'ALL';
+let coll = 'ALL';
 let viewRows = [];
 let viewIdx = -1;
 const cats = ['ALL','EARRINGS','NECKLACE','RING','BRACELET','BROOCH'];
-function chipHtml(){ return cats.map(c => `<button class="chip ${c===cat?'on':''}" onclick="setCat('${c}')">${c} (${c==='ALL'?DATA.length:DATA.filter(x=>x.cat===c).length})</button>`).join(''); }
-function setCat(c){ cat=c; document.getElementById('chips').innerHTML=chipHtml(); render(); }
+function collCode(sku){
+  const ms = String(sku||'').toUpperCase().match(/([A-Z]{2})\d{3}/g);
+  return ms ? ms[ms.length-1].slice(0,2) : '';
+}
+function allColls(){ return [...new Set(DATA.map(x=>collCode(x.sku)).filter(Boolean))].sort(); }
+function chipHtml(){
+  return cats.map(c => {
+    const n = DATA.filter(x => (c==='ALL'||x.cat===c) && (coll==='ALL'||collCode(x.sku)===coll)).length;
+    return `<button class="chip ${c===cat?'on':''}" onclick="setCat('${c}')">${c} (${n})</button>`;
+  }).join('');
+}
+function collChipHtml(){
+  const base = DATA.filter(x => cat==='ALL'||x.cat===cat);
+  return `<span class="collabel">Collection</span>` + ['ALL',...allColls()].map(c => {
+    const n = c==='ALL' ? base.length : base.filter(x => collCode(x.sku)===c).length;
+    return `<button class="chip coll ${c===coll?'on':''}" onclick="setColl('${c}')">${c} (${n})</button>`;
+  }).join('');
+}
+function setCat(c){ cat=c; document.getElementById('chips').innerHTML=chipHtml(); document.getElementById('collChips').innerHTML=collChipHtml(); render(); }
+function setColl(c){ coll=c; document.getElementById('chips').innerHTML=chipHtml(); document.getElementById('collChips').innerHTML=collChipHtml(); render(); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 function eur(n){ return n==null?'—':'€'+Number(n).toFixed(2); }
 function rate(){ return parseFloat(document.getElementById('disc').value); }
 function discPrice(x,r){ return x.rrp==null?null:(r===0.5&&x.ws!=null?x.ws:Math.round(x.rrp*(1-r)*100)/100); }
 function filtered(){
   const q = document.getElementById('q').value.trim().toUpperCase();
-  return DATA.filter(x => (cat==='ALL'||x.cat===cat) && (!q || x.sku.toUpperCase().includes(q) || x.bc.includes(q)));
+  return DATA.filter(x => (cat==='ALL'||x.cat===cat) && (coll==='ALL'||collCode(x.sku)===coll) && (!q || x.sku.toUpperCase().includes(q) || x.bc.includes(q)));
 }
 function render(){
   const r = rate();
@@ -180,7 +205,7 @@ function render(){
     `<td class="num discpct"><span class="off">${pct}% OFF</span></td>`+
     `<td class="num disc">${eur(discPrice(x,r))}</td></tr>`
   ).join('');
-  document.getElementById('meta').textContent = `Showing ${viewRows.length} SKU lines · ${viewRows.reduce((a,b)=>a+b.qty,0)} pcs · ${pct}% off RRP · 72 photos loaded · click any row for details`;
+  document.getElementById('meta').textContent = `Showing ${viewRows.length} SKU lines · ${viewRows.reduce((a,b)=>a+b.qty,0)} pcs · ${pct}% off RRP · ${coll==='ALL'?'All collections':'Collection '+coll} · 212 photos loaded · click any row for details`;
 }
 function openModal(i){
   if(i<0||i>=viewRows.length) return;
@@ -194,6 +219,7 @@ function openModal(i){
   document.getElementById('msku').textContent = x.sku;
   document.getElementById('mbc').textContent = x.bc || '—';
   document.getElementById('mcat').textContent = x.cat;
+  document.getElementById('mcoll').textContent = collCode(x.sku) || '—';
   document.getElementById('mqty').textContent = x.qty + ' pcs';
   document.getElementById('mrrp').textContent = eur(x.rrp);
   document.getElementById('mpct').textContent = pct + '% OFF';
