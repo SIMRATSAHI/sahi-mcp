@@ -1068,12 +1068,12 @@ app.get('/discount-stock-data', requireDiscountAsset, (req, res) => {
 app.post('/api/discount/login', async (req, res) => {
   try {
     const { loginId, password } = req.body || {};
-    if (!loginId || !password) return res.status(400).json({ error: 'Customer ID and password are required.' });
+    if (!loginId || !password) return res.status(400).json({ error: 'ID and password are required.' });
     const r = await pool.query('SELECT * FROM discount_access WHERE login_id = $1 AND is_active = true', [String(loginId).trim()]);
-    if (!r.rows.length) return res.status(401).json({ error: 'Invalid customer ID or password.' });
+    if (!r.rows.length) return res.status(401).json({ error: 'Invalid ID or password.' });
     const c = r.rows[0];
     if (!verifyPassword(String(password), c.password_salt, c.password_hash)) {
-      return res.status(401).json({ error: 'Invalid customer ID or password.' });
+      return res.status(401).json({ error: 'Invalid ID or password.' });
     }
     const sid = crypto.randomBytes(32).toString('hex');
     discountSessions.set(sid, { loginId: c.login_id, label: c.label || c.login_id, isAdmin: false, accessId: c.id });
@@ -1200,19 +1200,37 @@ app.post('/api/setup', async (req, res) => {
 
 app.post('/api/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
-    const r = await pool.query('SELECT * FROM users WHERE email = $1 AND is_active = true', [email]);
-    if (r.rows.length === 0) return res.status(401).json({ error: 'Invalid email or password' });
-    const u = r.rows[0];
-    if (!verifyPassword(password, u.password_salt, u.password_hash)) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+    const b = req.body || {};
+    const loginId = String(b.loginId || b.id || b.email || '').trim();
+    const password = b.password;
+    if (!loginId || !password) return res.status(400).json({ error: 'ID and password are required' });
+    const r = await pool.query('SELECT * FROM users WHERE email = $1 AND is_active = true', [loginId]);
+    if (r.rows.length) {
+      const u = r.rows[0];
+      if (!verifyPassword(password, u.password_salt, u.password_hash)) {
+        return res.status(401).json({ error: 'Invalid ID or password. Please contact SAHI LONDON if you need help.' });
+      }
+      const sid = crypto.randomBytes(32).toString('hex');
+      sessions.set(sid, { userId: u.id, email: u.email, role: u.role, name: u.name });
+      res.setHeader('Set-Cookie', `sahi_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
+      logActivity({ email: u.email, role: u.role }, 'LOGIN', null, null);
+      return res.json({ success: true, role: u.role, name: u.name, landing: defaultLandingFor(u.role) });
     }
-    const sid = crypto.randomBytes(32).toString('hex');
-    sessions.set(sid, { userId: u.id, email: u.email, role: u.role, name: u.name });
-    res.setHeader('Set-Cookie', `sahi_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
-    logActivity({ email: u.email, role: u.role }, 'LOGIN', null, null);
-    res.json({ success: true, role: u.role, name: u.name, landing: defaultLandingFor(u.role) });
+    // Customer ID (e.g. SAHI2026) issued for DISCOUNT STOCK access
+    const c = await pool.query('SELECT * FROM discount_access WHERE login_id = $1 AND is_active = true', [loginId]);
+    if (c.rows.length) {
+      const cust = c.rows[0];
+      if (!verifyPassword(String(password), cust.password_salt, cust.password_hash)) {
+        return res.status(401).json({ error: 'Invalid ID or password. Please contact SAHI LONDON if you need help.' });
+      }
+      const sid = crypto.randomBytes(32).toString('hex');
+      discountSessions.set(sid, { loginId: cust.login_id, label: cust.label || cust.login_id, isAdmin: false, accessId: cust.id });
+      await pool.query('UPDATE discount_access SET last_login_at = NOW() WHERE id = $1', [cust.id]);
+      res.setHeader('Set-Cookie', `sahi_discount_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`);
+      logActivity({ email: cust.login_id, role: 'DISCOUNT_CUSTOMER' }, 'DISCOUNT_LOGIN', null, null);
+      return res.json({ success: true, customer: true, label: cust.label || cust.login_id, landing: '/discount-stock.html' });
+    }
+    return res.status(401).json({ error: 'Invalid ID or password. Please contact SAHI LONDON if you need help.' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });

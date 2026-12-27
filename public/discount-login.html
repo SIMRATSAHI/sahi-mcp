@@ -31,16 +31,19 @@
     <div class="sub">DISCOUNT STOCK &nbsp;·&nbsp; PRIVATE CUSTOMER ACCESS</div>
   </div>
   <div class="body">
-    <p class="intro">This catalogue is private. Enter the Customer ID and password provided by SAHI to view products and discounted prices.</p>
+    <p class="intro">This catalogue is private. Enter the ID and password provided by SAHI LONDON to view products and discounted prices.</p>
     <form id="f" onsubmit="login(event)">
-      <label for="loginId">Customer ID</label>
-      <input id="loginId" autocomplete="username" placeholder="Your Customer ID" required autofocus>
+      <label for="loginId">ID</label>
+      <input id="loginId" autocomplete="username" placeholder="Your ID (e.g. SAHI2026)" required autofocus>
       <label for="password">Password</label>
       <input id="password" type="password" autocomplete="current-password" placeholder="Your Password" required>
       <button class="btn" type="submit">OPEN DISCOUNT STOCK</button>
     </form>
     <div class="err" id="err"></div>
-    <div class="foot">Credentials are issued individually by SAHI · Do not share</div>
+    <div class="foot">Having trouble logging in? Contact SAHI LONDON<br>
+      <a href="mailto:info@sahilondon.com" style="color:#9C2B45;text-decoration:none;font-weight:700">info@sahilondon.com</a> · WhatsApp <a href="https://wa.me/447518130380" target="_blank" rel="noopener" style="color:#9C2B45;text-decoration:none;font-weight:700">+44 7518 130380</a><br>
+      <span style="opacity:.75">Credentials are issued individually · Do not share</span>
+    </div>
   </div>
 </div>
 <script>
@@ -53,7 +56,7 @@ function login(e){
     body:JSON.stringify({loginId:document.getElementById('loginId').value.trim(),password:document.getElementById('password').value})
   }).then(async r=>{
     const j=await r.json();
-    if(!r.ok){ err.textContent=j.error||'Invalid customer ID or password.'; err.style.display='block'; return; }
+    if(!r.ok){ err.textContent=(j.error||'Invalid ID or password.')+' Contact SAHI LONDON if you need help.'; err.style.display='block'; return; }
     if(location.pathname==='/discount-stock.html') location.reload();
     else location.href='/discount-stock.html';
   }).catch(()=>{ err.textContent='Connection error. Please try again.'; err.style.display='block'; });
