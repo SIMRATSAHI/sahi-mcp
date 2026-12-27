@@ -49,7 +49,8 @@
   td.num { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
   td.rrp { color:#8A97A4; text-decoration:line-through; font-size:11.5px; }
   td.disc { font-weight:800; color:#9C2B45; font-size:13px; }
-  .off { display:inline-block; background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; border-radius:10px; padding:1px 6px; font-size:9px; font-weight:800; margin-left:5px; vertical-align:middle; }
+  td.discpct { text-align:right; white-space:nowrap; }
+  .off { display:inline-block; background:#FFF0F4; border:1px solid #FFB7C5; color:#9C2B45; border-radius:10px; padding:2px 7px; font-size:10px; font-weight:800; }
   .foot { border-top:2px solid #87CEEB; padding-top:10px; margin-top:14px; font-size:10px; color:#6B7280; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
   /* Detail modal */
   .modal { position:fixed; inset:0; background:rgba(16,51,63,.62); display:none; align-items:center; justify-content:center; z-index:999; padding:18px; }
@@ -113,7 +114,7 @@
     <div class="chips" id="chips"></div>
     <div class="meta" id="meta"></div>
     <table>
-      <thead><tr><th style="width:66px">IMG</th><th style="width:180px">SKU CODE</th><th style="width:170px">BARCODE NUMBER</th><th style="width:125px">CATEGORY</th><th style="text-align:right;width:75px">QTY</th><th style="text-align:right;width:120px">MRP / RRP (€)</th><th style="text-align:right;width:135px">DISCOUNTED PRICE (€)</th></tr></thead>
+      <thead><tr><th style="width:66px">IMG</th><th style="width:180px">SKU CODE</th><th style="width:170px">BARCODE NUMBER</th><th style="width:125px">CATEGORY</th><th style="text-align:right;width:75px">QTY</th><th style="text-align:right;width:110px">MRP / RRP (€)</th><th style="text-align:right;width:95px">DISCOUNT</th><th style="text-align:right;width:130px">DISCOUNTED PRICE (€)</th></tr></thead>
       <tbody id="tb"></tbody>
     </table>
     <div class="foot"><span>Source: Stock-List-4-VeePee.xlsx · sheet JEWELLERY · MRP/RRP = RSP-Euro, discounted price = 50% off (Wholesale column) by default · click any row for details</span><span>SAHI · Discount Stock · 2026-12-27</span></div>
@@ -137,6 +138,7 @@
         <div class="kv"><span>Category</span><b id="mcat"></b></div>
         <div class="kv"><span>Available Qty</span><b id="mqty"></b></div>
         <div class="kv"><span>MRP / RRP</span><b id="mrrp" style="text-decoration:line-through;color:#8A97A4"></b></div>
+        <div class="kv"><span>Discount</span><b id="mpct" style="color:#9C2B45"></b></div>
         <div class="kv big"><span id="mlbl">Discounted Price</span><b id="mdisc"></b></div>
       </div>
     </div>
@@ -174,7 +176,8 @@ function render(){
     `<tr onclick="openModal(${i})"><td class="imgc">${x.img?`<img class="ph" src="${x.img}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">`:''}<div class="noph" style="${x.img?'display:none':''}">NO<br>PHOTO</div></td>`+
     `<td class="sku">${esc(x.sku)}</td><td class="bc">${esc(x.bc||'—')}</td><td><span class="cat">${esc(x.cat)}</span></td>`+
     `<td class="qty">${x.qty}</td><td class="num rrp">${eur(x.rrp)}</td>`+
-    `<td class="num disc">${eur(discPrice(x,r))}<span class="off">${pct}% OFF</span></td></tr>`
+    `<td class="num discpct"><span class="off">${pct}% OFF</span></td>`+
+    `<td class="num disc">${eur(discPrice(x,r))}</td></tr>`
   ).join('');
   document.getElementById('meta').textContent = `Showing ${viewRows.length} SKU lines · ${viewRows.reduce((a,b)=>a+b.qty,0)} pcs · ${pct}% off RRP · 72 photos loaded · click any row for details`;
 }
@@ -192,7 +195,8 @@ function openModal(i){
   document.getElementById('mcat').textContent = x.cat;
   document.getElementById('mqty').textContent = x.qty + ' pcs';
   document.getElementById('mrrp').textContent = eur(x.rrp);
-  document.getElementById('mlbl').textContent = `Discounted Price (${pct}% OFF)`;
+  document.getElementById('mpct').textContent = pct + '% OFF';
+  document.getElementById('mlbl').textContent = 'Discounted Price';
   document.getElementById('mdisc').textContent = eur(discPrice(x,r));
   document.getElementById('mpos').textContent = `${i+1} of ${viewRows.length}`;
   document.getElementById('modal').classList.add('open');
@@ -212,9 +216,9 @@ function downloadPDF(){
   const r = rate(), pct = Math.round(r*100), rows = viewRows;
   const doc = new window.jspdf.jsPDF({orientation:'p',unit:'mm',format:'a4'});
   const W=210,H=297,M=11,CW=W-2*M;
-  const cols=[16,38,36,26,16,28,28];
+  const cols=[15,36,34,24,14,25,20,20];
   const xs=[M]; for(let i=0;i<cols.length;i++) xs.push(xs[i]+cols[i]);
-  const heads=['IMG','SKU CODE','BARCODE','CATEGORY','QTY','MRP/RRP €','DISCOUNT €'];
+  const heads=['IMG','SKU CODE','BARCODE','CATEGORY','QTY','MRP/RRP €','DISCOUNT','DISCOUNT €'];
   let y=0, page=0;
   function header(){
     if(page>0) doc.addPage();
@@ -232,7 +236,7 @@ function downloadPDF(){
     y+=5;
     doc.setFillColor(31,41,55); doc.rect(M,y,CW,8,'F');
     doc.setTextColor(255,255,255); doc.setFontSize(7.5);
-    heads.forEach((h,i)=>doc.text(h, i===4||i===5||i===6 ? xs[i+1]-2 : xs[i]+2, y+5.4, {align:(i>=4?'right':'left')}));
+    heads.forEach((h,i)=>doc.text(h, i>=4 ? xs[i+1]-2 : xs[i]+2, y+5.4, {align:(i>=4?'right':'left')}));
     y+=8;
   }
   header();
@@ -254,8 +258,10 @@ function downloadPDF(){
     doc.setFont('helvetica','bold'); doc.text(String(x.qty), xs[4]+cols[4]-2, y+6.2, {align:'right'});
     doc.setTextColor(138,151,164); doc.setFont('helvetica','normal');
     doc.text(x.rrp==null?'—':'€'+Number(x.rrp).toFixed(2), xs[5]+cols[5]-2, y+6.2, {align:'right'});
-    doc.setTextColor(156,43,69); doc.setFont('helvetica','bold'); doc.setFontSize(8);
-    doc.text(discPrice(x,r)==null?'—':'€'+Number(discPrice(x,r)).toFixed(2), xs[6]+cols[6]-2, y+6.2, {align:'right'});
+    doc.setTextColor(156,43,69); doc.setFont('helvetica','bold'); doc.setFontSize(7.5);
+    doc.text(pct+'% OFF', xs[6]+cols[6]-2, y+6.2, {align:'right'});
+    doc.setFontSize(8);
+    doc.text(discPrice(x,r)==null?'—':'€'+Number(discPrice(x,r)).toFixed(2), xs[7]+cols[7]-2, y+6.2, {align:'right'});
     y+=RH;
   });
   for(let p=1;p<=page;p++){
